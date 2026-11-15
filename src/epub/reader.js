@@ -231,7 +231,8 @@ class EpubReader {
         }, true);
         contents.document.addEventListener("contextmenu", (event) => event.preventDefault());
       });
-      await this.rendition.display();
+      if (!this.locates(this.position)) this.position = null;
+      await this.rendition.display(this.position ?? undefined);
     } else if (this.size && (this.size.width !== this.host.clientWidth || this.size.height !== this.host.clientHeight)) {
       this.rendition.resize();
       await this.rendition.display(this.position ?? undefined);
@@ -244,6 +245,15 @@ class EpubReader {
       if (wasHidden) fadeContent(this.host);
     }
     this.onChange?.();
+  }
+
+  locates(position) {
+    if (typeof position !== "string" || !position.startsWith("epubcfi(")) return false;
+    try {
+      return !!this.book.spine.get(position);
+    } catch {
+      return false;
+    }
   }
 
   hide() {

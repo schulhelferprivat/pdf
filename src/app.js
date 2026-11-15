@@ -40,6 +40,7 @@ import {
   recentIdsFor,
   updateRecent,
 } from "./core/recent.js";
+import { readPosition, writePosition, clearPositions } from "./core/positions.js";
 import { processPdf } from "./pdf/client.js";
 import { Renderer } from "./pdf/renderer.js";
 import { darkTextColor } from "./pdf/dark.js";
@@ -177,6 +178,7 @@ document.addEventListener("click", (event) => {
 });
 function activate(doc) {
   const animate = activeId !== doc.id;
+  savePosition();
   finishTextEdit();
   closeToolStyle();
   closeHistory();
@@ -1183,6 +1185,7 @@ async function closeDocument(doc) {
   removeDocument(doc);
 }
 function removeDocument(doc) {
+  savePosition(doc);
   linkHistory.delete(doc);
   documents.splice(documents.indexOf(doc), 1);
   doc.reader?.destroy();
@@ -1662,6 +1665,9 @@ function navigateBack() {
     position = validLinkHistory(doc).pop();
   if (!position) return;
   selectPage(position.pageId);
+  restorePosition(doc, position);
+}
+function restorePosition(doc, position) {
   const generation = renderGeneration;
   const restore = () => {
     if (
@@ -1678,6 +1684,40 @@ function navigateBack() {
   };
   restore();
   requestAnimationFrame(restore);
+}
+function filePageIndex(doc, page) {
+  return !doc.positionSaved && page.sourceId === doc.origin
+    ? page.index
+    : doc.pages.indexOf(page);
+}
+function savePosition(doc = active()) {
+  if (!doc?.positionKey || doc !== active()) return;
+  if (doc.kind === "epub") {
+    if (doc.reader?.position)
+      writePosition(doc.positionKey, { cfi: doc.reader.position });
+    return;
+  }
+  const page = current(),
+    position = !$("page-scroll").hidden && readingPosition();
+  if (!page || !position) return;
+  writePosition(doc.positionKey, {
+    page: filePageIndex(doc, page),
+    top: position.top,
+    left: position.left,
+  });
+}
+let savePositionTimer = 0;
+function scheduleSavePosition() {
+  clearTimeout(savePositionTimer);
+  const doc = active();
+  savePositionTimer = setTimeout(() => savePosition(doc), 500);
+}
+function pendingPositionFor(doc, saved) {
+  if (!saved || saved.cfi || !doc.pages.length) return null;
+  const page =
+    doc.pages.find((candidate) => filePageIndex(doc, candidate) === saved.page) ??
+    doc.pages.at(-1);
+  return { pageId: page.id, top: saved.top, left: saved.left };
 }
 function visibleHeight(slot, top, bottom) {
   return Math.max(
@@ -1793,8 +1833,12 @@ function renderFlow(doc, page) {
     flow.replaceChildren(...slots);
   for (const slot of existing.values()) removeSlot(slot);
   for (const slot of slots) schedulePreview(slot);
-  if (fresh) scrollToPage(page.id);
-  else if (resized && anchorSlot?.isConnected)
+  if (fresh) {
+    scrollToPage(page.id);
+    const pending = doc.pendingPosition;
+    delete doc.pendingPosition;
+    if (pending?.pageId === page.id) restorePosition(doc, pending);
+  } else if (resized && anchorSlot?.isConnected)
     scroller.scrollTop =
       anchorSlot.offsetTop + anchorRatio * anchorSlot.offsetHeight;
   if (
@@ -1836,6 +1880,7 @@ function followScroll() {
 $("page-scroll").addEventListener(
   "scroll",
   () => {
+    scheduleSavePosition();
     if (!scrollFrame) scrollFrame = requestAnimationFrame(followScroll);
   },
   { passive: true },
@@ -1894,7 +1939,9 @@ async function renderPage({ animate = false, preserveNavigation = false } = {}) 
     if (doc?.kind === "epub") {
       try {
         await doc.reader.show($("epub-books"), () => {
-          if (active() === doc) updateEpubControls();
+          if (active() !== doc) return;
+          updateEpubControls();
+          scheduleSavePosition();
         }, report);
       } catch (error) {
         if (active() === doc) report(error);
@@ -3382,7 +3429,8 @@ async function importFiles(files, handles = [], failures = []) {
       if (mime === "application/epub+zip") {
         const reader = await runJob("EPUB wird geöffnet", (job) => openEpub(original, job));
         const doc = createDocument(documentName(original.name));
-        Object.assign(doc, { kind: "epub", originalType: mime, extension: fileExtension(original.name, ".epub"), reader, fingerprint, handle: handles[index] ?? null });
+        Object.assign(doc, { kind: "epub", originalType: mime, extension: fileExtension(original.name, ".epub"), reader, fingerprint, positionKey: fingerprint, handle: handles[index] ?? null });
+        reader.position = readPosition(fingerprint)?.cfi ?? null;
         addDocument(doc);
         if (handles[index] && recentSupported()) void rememberFile(handles[index]).catch(() => {});
         continue;
@@ -3451,6 +3499,13 @@ async function importFiles(files, handles = [], failures = []) {
       doc.origin = id;
       doc.originalType = mime;
       doc.handle = handle;
+      doc.positionKey = fingerprint;
+      const pending = pendingPositionFor(doc, readPosition(fingerprint));
+      if (pending) {
+        doc.current = pending.pageId;
+        doc.selected = [pending.pageId];
+        doc.pendingPosition = pending;
+      }
       if (mime !== "application/pdf") doc.dirty = true;
       addDocument(doc);
       if (handles[index] && recentSupported())
@@ -3629,6 +3684,7 @@ async function toggleRecent() {
     clear.textContent = "Liste leeren";
     clear.addEventListener("click", () => {
       closeRecent();
+      clearPositions();
       void clearRecentFiles()
         .then(() => {
           void renderWelcomeRecent();
@@ -5495,6 +5551,14 @@ async function writable(handle) {
   )
     throw new Error("PDFHelper hat keine Schreibberechtigung für diese Datei.");
 }
+async function rekeyPosition(doc, handle) {
+  try {
+    const file = await handle.getFile();
+    doc.positionKey = `${file.name}:${file.size}:${file.lastModified}`;
+    doc.positionSaved = true;
+    savePosition(doc);
+  } catch {}
+}
 async function saveDocument({ choose = false } = {}) {
   const doc = active();
   if (!doc || doc.kind !== "pdf") return;
@@ -5548,6 +5612,7 @@ async function saveDocument({ choose = false } = {}) {
     if (recentSupported()) void rememberFile(handle).catch(() => {});
   }
   markSaved(doc);
+  await rekeyPosition(doc, handle);
   renderDocuments();
   if (focused?.isConnected) focused.focus({ preventScroll: true });
   message(`Gespeichert: ${handle.name}`);
@@ -5983,6 +6048,8 @@ window.addEventListener("beforeunload", (event) => {
   }
 });
 window.addEventListener("pagehide", () => {
+  clearTimeout(savePositionTimer);
+  savePosition();
   windowTransfer?.close();
   renderer.destroy();
   cleanupExports();

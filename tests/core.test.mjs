@@ -365,3 +365,42 @@ test("Formulartext wird umgebrochen und bei Überlauf bis 6 pt verkleinert", () 
   assert.equal(fitFontSize("wort ".repeat(20).trim(), multi), 7.5);
   assert.equal(fitFontSize("wort ".repeat(60).trim(), multi), 6);
 });
+
+test("Lesepositionen: speichern, begrenzen und ohne Speicher weiterlaufen", async () => {
+  const { readPosition, writePosition, clearPositions, positionLimit } = await import("../src/core/positions.js");
+  const values = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: (key) => values.delete(key),
+  };
+  try {
+    assert.equal(readPosition("a.pdf:1:1"), null);
+    writePosition("a.pdf:1:1", { page: 2, top: 0.25, left: 0 });
+    assert.deepEqual(readPosition("a.pdf:1:1"), { page: 2, top: 0.25, left: 0 });
+    writePosition("b.epub:1:1", { cfi: "epubcfi(/6/4!/4/2)" });
+    assert.deepEqual(readPosition("b.epub:1:1"), { cfi: "epubcfi(/6/4!/4/2)" });
+    values.set("pdfhelper:reading-positions", JSON.stringify({ x: { page: -1 }, y: { page: 1, top: "kaputt" } }));
+    assert.equal(readPosition("x"), null);
+    assert.deepEqual(readPosition("y"), { page: 1, top: 0, left: 0 });
+    values.set("pdfhelper:reading-positions", "{kaputt");
+    assert.equal(readPosition("y"), null);
+    for (let index = 0; index <= positionLimit; index++)
+      writePosition(`datei-${index}`, { page: index, top: 0, left: 0 });
+    const stored = JSON.parse(values.get("pdfhelper:reading-positions"));
+    assert.equal(Object.keys(stored).length, positionLimit);
+    assert.ok(stored[`datei-${positionLimit}`]);
+    clearPositions();
+    assert.equal(values.has("pdfhelper:reading-positions"), false);
+    globalThis.localStorage = {
+      getItem: () => { throw new Error("gesperrt"); },
+      setItem: () => { throw new Error("gesperrt"); },
+      removeItem: () => { throw new Error("gesperrt"); },
+    };
+    assert.equal(readPosition("a.pdf:1:1"), null);
+    writePosition("a.pdf:1:1", { page: 0, top: 0, left: 0 });
+    clearPositions();
+  } finally {
+    delete globalThis.localStorage;
+  }
+});
