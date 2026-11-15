@@ -76,22 +76,14 @@ export function darkenCanvas(context, coordinates = null, rotation = 0) {
       green = pixels[index + 1],
       blue = pixels[index + 2];
     const paper = Math.min(red, green, blue);
-    const coverage = 255 - paper;
-    if (coverage === 0) {
-      pixels[index] = background[0];
-      pixels[index + 1] = background[1];
-      pixels[index + 2] = background[2];
-      continue;
-    }
-    const inkScale = 255 / coverage;
-    const inkChroma = (Math.max(red, green, blue) - paper) * inkScale;
-    const blend = inkChroma <= 12 ? 1 : inkChroma >= 32 ? 0 : (32 - inkChroma) / 20;
-    const opacity = coverage / 255;
+    const chroma = Math.max(red, green, blue) - paper;
+    const opacity = (255 - paper) / 255;
+    const blend = chroma <= 12 ? 1 : chroma >= 32 ? 0 : (32 - chroma) / 20;
     for (let channel = 0; channel < 3; channel++) {
-      const ink = (pixels[index + channel] - paper) * inkScale;
-      const darkInk = foreground[channel] * blend + ink * (1 - blend);
       pixels[index + channel] = Math.round(
-        background[channel] + (darkInk - background[channel]) * opacity,
+        background[channel] * (1 - opacity) +
+          foreground[channel] * opacity * blend +
+          (pixels[index + channel] - paper) * (1 - blend),
       );
     }
   }

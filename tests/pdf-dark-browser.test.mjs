@@ -36,6 +36,8 @@ test("Browser: PDF Dark Mode färbt Seiten und Scans, erhält eingebettete Bilde
     context.fillRect(100, 100, 60, 60);
     context.fillStyle = "#ffcccc";
     context.fillRect(200, 100, 60, 60);
+    context.fillStyle = "#dadcde";
+    context.fillRect(200, 200, 60, 60);
     const scan = await pdf.embedPng(pngBytes(scanCanvas));
     pdf.addPage([300, 400]).drawImage(scan, { x: 0, y: 0, width: 300, height: 400 });
     const transfer = new DataTransfer();
@@ -97,6 +99,8 @@ test("Browser: PDF Dark Mode färbt Seiten und Scans, erhält eingebettete Bilde
   const blush = await sample(210, 110);
   assert.ok(blush.every((channel) => channel < 100));
   assert.ok(blush[0] > blush[1] && blush[0] > blush[2]);
+  const tintedGray = await sample(210, 210);
+  assert.ok(tintedGray.every((channel, index) => Math.abs(channel - [61, 64, 70][index]) <= 2));
   await b.evaluate(() => document.querySelector('[data-action="zoom-in"]').click());
   await b.wait(() => document.querySelector("#page-loading").hidden);
   assert.deepEqual(await sample(10, 10), [32, 35, 41]);

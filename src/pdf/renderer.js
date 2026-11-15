@@ -101,7 +101,7 @@ export class Renderer {
     );
     canvas.width = bounds.width;
     canvas.height = bounds.height;
-    const ctx = canvas.getContext("2d", { alpha: false });
+    const ctx = canvas.getContext("2d", { alpha: darkMode });
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     const effective = Math.min(
