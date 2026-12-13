@@ -2,11 +2,12 @@ import { documentTransferVersion } from "./document-transfer.js";
 
 export const documentDragType = "application/x-pdfhelper-document";
 const transferTimeout = 30000;
+const validMode = (mode) => mode === undefined || mode === "move" || mode === "copy";
 
 export function parseDocumentDrag(value) {
   try {
     const data = JSON.parse(value);
-    if (data?.version === documentTransferVersion &&
+    if (data?.version === documentTransferVersion && validMode(data.mode) &&
         [data.windowId, data.documentId, data.transferId].every((id) => typeof id === "string" && /^[a-zA-Z0-9-]{1,80}$/.test(id))) return data;
   } catch {}
   return null;
@@ -52,8 +53,8 @@ export function setupWindowTransfer({ channel, prepare, receive, release, lock, 
     return setTimeout(() => fail(map, id, new Error("Die Übergabe wurde nicht rechtzeitig bestätigt. Das PDF bleibt im Ausgangsfenster.")), timeout);
   }
 
-  function offer(documentId) {
-    const data = { version: documentTransferVersion, windowId, documentId, transferId: crypto.randomUUID() };
+  function offer(documentId, mode = "move") {
+    const data = { version: documentTransferVersion, windowId, documentId, transferId: crypto.randomUUID(), mode };
     outgoing.set(data.transferId, { data, timer: setTimeout(() => cleanup(outgoing, data.transferId), timeout), locked: false });
     return data;
   }
@@ -63,16 +64,16 @@ export function setupWindowTransfer({ channel, prepare, receive, release, lock, 
   }
 
   function request(data, position) {
-    if (closed || !data || data.windowId === windowId || incoming.size || [...outgoing.values()].some((entry) => entry.locked) || finished.has(data.transferId))
+    if (closed || !data || !validMode(data.mode) || data.windowId === windowId || incoming.size || [...outgoing.values()].some((entry) => entry.locked) || finished.has(data.transferId))
       return Promise.reject(new Error("Die Dokumentübergabe ist derzeit nicht möglich."));
     return new Promise((resolve, reject) => {
-      const entry = { peer: data.windowId, documentId: data.documentId, position, resolve, reject, controller: new AbortController(), locked: false };
+      const entry = { peer: data.windowId, documentId: data.documentId, mode: data.mode ?? "move", position, resolve, reject, controller: new AbortController(), locked: false };
       incoming.set(data.transferId, entry);
       entry.timer = timer(incoming, data.transferId);
       try {
         lock(true);
         entry.locked = true;
-        send("request", entry.peer, data.transferId, { documentId: data.documentId });
+        send("request", entry.peer, data.transferId, { documentId: data.documentId, mode: entry.mode });
       } catch (error) { fail(incoming, data.transferId, error); }
     });
   }
@@ -85,6 +86,7 @@ export function setupWindowTransfer({ channel, prepare, receive, release, lock, 
         const entry = outgoing.get(id);
         if (!entry || entry.locked || entry.data.documentId !== data.documentId || finished.has(id)) return;
         entry.peer = data.from;
+        if (!validMode(data.mode) || (data.mode ?? "move") !== entry.data.mode) throw new Error("Die gewünschte Fensteraktion stimmt nicht mit der Übergabe überein.");
         if (incoming.size || [...outgoing.values()].some((other) => other.locked)) throw new Error("Eine andere Dokumentübergabe läuft bereits.");
         lock(true);
         entry.locked = true;
@@ -92,7 +94,7 @@ export function setupWindowTransfer({ channel, prepare, receive, release, lock, 
         entry.controller = new AbortController();
         clearTimeout(entry.timer);
         entry.timer = timer(outgoing, id);
-        const packet = await prepare(data.documentId, entry.controller.signal);
+        const packet = await prepare(data.documentId, entry.controller.signal, entry.data.mode);
         if (outgoing.get(id) === entry) {
           entry.phase = "offered";
           send("packet", entry.peer, id, { packet });
@@ -102,7 +104,7 @@ export function setupWindowTransfer({ channel, prepare, receive, release, lock, 
         if (!entry || entry.peer !== data.from || entry.receiving) return;
         entry.receiving = true;
         if (data.packet?.document?.id !== entry.documentId) throw new Error("Das angeforderte PDF stimmt nicht mit der Übergabe überein.");
-        const result = await receive(data.packet, entry.position, entry.controller.signal);
+        const result = await receive(data.packet, entry.position, entry.controller.signal, entry.mode);
         if (incoming.get(id) !== entry) { result.rollback(); return; }
         entry.rollback = result.rollback;
         entry.commit = result.commit;
@@ -123,7 +125,7 @@ export function setupWindowTransfer({ channel, prepare, receive, release, lock, 
         const entry = outgoing.get(id);
         if (entry?.phase !== "committing" || entry.peer !== data.from) return;
         send("complete", entry.peer, id);
-        release(entry.data.documentId);
+        if (entry.data.mode === "move") release(entry.data.documentId);
         cleanup(outgoing, id);
       } else if (data.type === "complete") {
         const entry = incoming.get(id);
@@ -147,6 +149,7 @@ export function setupWindowTransfer({ channel, prepare, receive, release, lock, 
     cancel(data) {
       fail(outgoing, data?.transferId, new Error("Das Zielfenster wurde geschlossen oder hat die Übergabe nicht bestätigt."));
     },
+    hasOffer: (data) => outgoing.has(data.transferId),
     isClaimed: (data) => outgoing.get(data?.transferId)?.locked || finished.has(data?.transferId),
     close() {
       for (const map of [incoming, outgoing])

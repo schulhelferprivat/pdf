@@ -26,12 +26,12 @@ async function dropDocument(b, data, index = null) {
   }, { data, index });
 }
 
-async function detachFromMenu(b) {
-  await b.evaluate(() => {
-    document.querySelector("#document-title").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-  });
+async function openFromMenu(b, label = "In eigenem Fenster öffnen", selector = "#document-title") {
+  await b.evaluate((selector) => {
+    document.querySelector(selector).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  }, selector);
   await b.command("Runtime.evaluate", {
-    expression: '[...document.querySelectorAll("#context-menu button")].find((button) => button.textContent === "In eigenem Fenster öffnen").click()',
+    expression: `[...document.querySelectorAll("#context-menu button")].find((button) => button.textContent === ${JSON.stringify(label)}).click()`,
     userGesture: true,
   });
 }
@@ -45,6 +45,107 @@ async function waitForPopup(b, previous) {
   }
   throw new Error("Zusatzfenster wurde nicht geöffnet.");
 }
+
+test("Browser: Neues PDFHelper-Fenster öffnet offline eine andere Datei", { timeout: 60000 }, async (t) => {
+  const b = await browser(t, { prefix: "/PDFHelper/" });
+  await b.wait(() => !!navigator.serviceWorker.controller);
+  await openBlankDocument(b);
+  const original = await b.evaluate(() => document.querySelector("#file-list li.active").textContent);
+  const previous = new Set((await b.targets()).map((target) => target.targetId));
+  const { windowId } = await b.command("Browser.getWindowForTarget");
+  b.override("index.html", "");
+  b.override("src/app.js", "");
+  await b.offline(true);
+  await b.command("Runtime.evaluate", {
+    expression: 'document.querySelector(\'[data-action="new-window"]\').click()',
+    userGesture: true,
+  });
+  const { targetId, window: child } = await waitForPopup(b, previous);
+  assert.notEqual((await b.command("Browser.getWindowForTarget", { targetId })).windowId, windowId);
+  await child.wait(() => !!navigator.serviceWorker.controller && !document.querySelector("#welcome").hidden);
+  assert.equal(await child.evaluate(() => document.querySelectorAll("#file-list li").length), 0);
+  await openBlankDocument(child, 2);
+  assert.equal(await child.evaluate(() => document.querySelectorAll("#page-list .thumbnail").length), 2);
+  assert.equal(await b.evaluate(() => document.querySelector("#file-list li.active").textContent), original);
+  assert.deepEqual(b.errors, []);
+});
+
+test("Browser: Zweite Ansicht übernimmt den aktuellen Stand und bleibt eigenständig", { timeout: 60000 }, async (t) => {
+  const b = await browser(t);
+  await b.evaluate(async () => {
+    const { pdfLib } = await import("./src/pdf/vendors.js");
+    const lib = await pdfLib(), pdf = await lib.PDFDocument.create();
+    const page = pdf.addPage([595, 842]);
+    pdf.addPage([595, 842]);
+    pdf.getForm().createTextField("Testfeld").addToPage(page, { x: 40, y: 600, width: 200, height: 30 });
+    const handle = await (await navigator.storage.getDirectory()).getFileHandle("Vergleich.pdf", { create: true });
+    const stream = await handle.createWritable();
+    await stream.write(await pdf.save());
+    await stream.close();
+    window.showOpenFilePicker = async () => [handle];
+    document.querySelector('[data-action="open"]').click();
+  });
+  await b.wait(() => document.querySelector("#form-layer input") && document.querySelector("#page-loading").hidden);
+  await b.evaluate(() => {
+    const field = document.querySelector("#form-layer input");
+    field.value = "Ursprünglicher Eintrag";
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+    document.querySelector("#page-list .thumbnail").dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true }));
+    document.querySelector("#undo-button").click();
+    document.querySelectorAll("#page-list .thumbnail")[1].click();
+  });
+  await b.wait(() => document.querySelector("#current-page").value === "2" && document.querySelector("#page-loading").hidden);
+  const originalId = await b.evaluate(() => document.querySelector("#file-list li.active").dataset.document);
+  await openBlankDocument(b);
+  const otherId = await b.evaluate(() => document.querySelector("#file-list li.active").dataset.document);
+  await b.evaluate(() => {
+    window.originalOpen = window.open;
+    window.open = () => null;
+  });
+  await openFromMenu(b, "Zweite Ansicht öffnen", "#file-list li:first-child .file-open");
+  assert.equal(await b.evaluate(() => document.querySelector("#window-retry").textContent), "Zweite Ansicht öffnen");
+  const previous = new Set((await b.targets()).map((target) => target.targetId));
+  await b.command("Runtime.evaluate", {
+    expression: 'window.open = window.originalOpen; document.querySelector("#window-retry").click()',
+    userGesture: true,
+  });
+  const { window: child } = await waitForPopup(b, previous);
+  await child.wait(() => document.querySelector("#current-page").value === "2" && !document.querySelector(".app-shell").inert && document.querySelector("#page-loading").hidden);
+  const copyId = await child.evaluate(() => document.querySelector("#file-list li.active").dataset.document);
+  assert.notEqual(copyId, originalId);
+  assert.equal(await child.evaluate(() => document.querySelector("#redo-button").disabled), false);
+  assert.deepEqual(await b.evaluate(() => [...document.querySelectorAll("#file-list li")].map((item) => item.dataset.document)), [originalId, otherId]);
+  assert.equal(await b.evaluate(() => document.querySelector("#file-list li.active").dataset.document), otherId);
+  await selectDocument(b, 0);
+  await child.evaluate(() => document.querySelector("#page-list .thumbnail").click());
+  await child.wait(() => document.querySelector("#form-layer input") && document.querySelector("#page-loading").hidden);
+  assert.equal(await child.evaluate(() => document.querySelector("#form-layer input").value), "Ursprünglicher Eintrag");
+  await child.evaluate(() => {
+    const field = document.querySelector("#form-layer input");
+    field.value = "Eintrag in der Kopie";
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+    document.querySelector('[data-zoom="fit-width"]').click();
+    window.showSaveFilePicker = async () => {
+      window.savePickerOpened = true;
+      throw new DOMException("Abgebrochen", "AbortError");
+    };
+    document.querySelector("#save-button").click();
+  });
+  await child.wait(() => window.savePickerOpened);
+  assert.deepEqual(await b.evaluate(() => ({
+    page: document.querySelector("#current-page").value,
+    fitPage: document.querySelector('[data-zoom="fit-page"]').getAttribute("aria-pressed"),
+  })), { page: "2", fitPage: "true" });
+  await b.evaluate(() => document.querySelector("#page-list .thumbnail").click());
+  await b.wait(() => document.querySelector("#form-layer input")?.value === "Ursprünglicher Eintrag");
+  await b.evaluate(() => document.querySelector("#save-button").click());
+  await b.wait(() => document.querySelector("#toast").textContent === "Gespeichert: Vergleich.pdf");
+  await dropDocument(b, await dragDocument(child), 0);
+  await b.wait(() => document.querySelectorAll("#file-list li").length === 3 && !document.querySelector(".app-shell").inert);
+  await b.wait(() => document.querySelector("#form-layer input")?.value === "Eintrag in der Kopie");
+  assert.equal(await b.evaluate(() => document.querySelector("#file-list li.active").dataset.document), copyId);
+  assert.deepEqual(b.errors, []);
+});
 
 test("Browser: PDF mit Formular und Verlauf herauslösen, zurückziehen und Zusatzfenster schließen", { timeout: 90000 }, async (t) => {
   const b = await browser(t, { prefix: "/PDFHelper/" });
@@ -76,7 +177,7 @@ test("Browser: PDF mit Formular und Verlauf herauslösen, zurückziehen und Zusa
   await b.wait(() => document.querySelector("#current-page").value === "2");
   const originalId = await b.evaluate(() => document.querySelector("#file-list li.active").dataset.document);
   const previous = new Set((await b.targets()).map((target) => target.targetId));
-  await detachFromMenu(b);
+  await openFromMenu(b);
   const popup = await waitForPopup(b, previous), child = popup.window;
   await child.wait(() => document.querySelectorAll("#file-list li").length === 1 && document.querySelector("#page-loading").hidden && !document.querySelector(".app-shell").inert);
   await b.wait(() => document.querySelectorAll("#file-list li").length === 1 && !document.querySelector(".app-shell").inert);
@@ -142,10 +243,10 @@ test("Browser: Blockiertes Fenster bietet erneuten Klick; Escape und interne Dro
     window.openCalls = 0;
     window.open = () => { window.openCalls++; return null; };
   });
-  await detachFromMenu(b);
+  await openFromMenu(b);
   assert.deepEqual(await b.evaluate(() => ({
     calls: window.openCalls, count: document.querySelectorAll("#file-list li").length,
-    retry: document.querySelector("#detach-retry").textContent, locked: document.querySelector(".app-shell").inert,
+    retry: document.querySelector("#window-retry").textContent, locked: document.querySelector(".app-shell").inert,
   })), { calls: 1, count: 1, retry: "In eigenem Fenster öffnen", locked: false });
   await b.evaluate(() => {
     const fire = (cancel, internal, ambiguous) => {
@@ -168,7 +269,7 @@ test("Browser: Blockiertes Fenster bietet erneuten Klick; Escape und interne Dro
   });
   assert.equal(await b.evaluate(() => window.openCalls), 2);
   const previous = new Set((await b.targets()).map((target) => target.targetId));
-  await b.command("Runtime.evaluate", { expression: 'window.open = window.originalOpen; document.querySelector("#detach-retry").click()', userGesture: true });
+  await b.command("Runtime.evaluate", { expression: 'window.open = window.originalOpen; document.querySelector("#window-retry").click()', userGesture: true });
   const popup = await waitForPopup(b, previous);
   await popup.window.wait(() => document.querySelectorAll("#file-list li").length === 1 && !document.querySelector(".app-shell").inert);
   await b.wait(() => document.querySelectorAll("#file-list li").length === 0);
@@ -249,7 +350,7 @@ test("Browser: Dateizugriff und noch fokussierte Formulareingaben bleiben im Zus
   await b.evaluate(() => document.querySelector("#form-layer input").focus());
   await b.command("Input.insertText", { text: "Eingabe vor Fensterwechsel" });
   const previous = new Set((await b.targets()).map((target) => target.targetId));
-  await detachFromMenu(b);
+  await openFromMenu(b);
   const { window: child } = await waitForPopup(b, previous);
   await child.wait(() => document.querySelector("#form-layer input") && document.querySelector("#page-loading").hidden && !document.querySelector(".app-shell").inert);
   assert.equal(await child.evaluate(() => document.querySelector("#form-layer input").value), "Eingabe vor Fensterwechsel");

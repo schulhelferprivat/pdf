@@ -106,7 +106,10 @@ test("Fensterübergabe entfernt das Original erst nach Bestätigung und übernim
   assert.deepEqual(parseDocumentDrag(JSON.stringify(data)), data);
   assert.equal(parseDocumentDrag("document-a"), null);
   assert.equal(parseDocumentDrag(JSON.stringify({ ...data, version: 0 })), null);
-  await target.request(data, { target: null, after: true });
+  const legacyDrag = { ...data };
+  delete legacyDrag.mode;
+  assert.deepEqual(parseDocumentDrag(JSON.stringify(legacyDrag)), legacyDrag);
+  await target.request(legacyDrag, { target: null, after: true });
   assert.deepEqual(state, { sourceLocked: false, targetLocked: false, released: 1, committed: 1, rolledBack: 0, errors: [] });
   for (const message of [...sourceChannel.sent, ...targetChannel.sent]) {
     sourceChannel.dispatchEvent(new MessageEvent("message", { data: message }));
@@ -116,6 +119,30 @@ test("Fensterübergabe entfernt das Original erst nach Bestätigung und übernim
   assert.equal(state.released, 1);
   assert.equal(state.committed, 1);
   await assert.rejects(target.request(data), /derzeit/);
+});
+
+test("Kopieren übernimmt das PDF und lässt das Original geöffnet", async (t) => {
+  const { source, target, state } = connection(t, {
+    prepare(id, signal, mode) {
+      assert.equal(mode, "copy");
+      return { document: { id } };
+    },
+    async receive(packet, position, signal, mode) {
+      assert.equal(mode, "copy");
+      return { commit: () => { state.committed++; }, rollback: () => { state.rolledBack++; } };
+    },
+  });
+  const data = source.offer("document-a", "copy");
+  assert.deepEqual(parseDocumentDrag(JSON.stringify(data)), data);
+  assert.equal(parseDocumentDrag(JSON.stringify({ ...data, mode: "other" })), null);
+  await target.request(data);
+  assert.deepEqual(state, { sourceLocked: false, targetLocked: false, released: 0, committed: 1, rolledBack: 0, errors: [] });
+  assert.equal(source.hasOffer(data), false);
+
+  const mismatched = source.offer("document-a", "copy");
+  await assert.rejects(target.request({ ...mismatched, mode: "move" }), /stimmt nicht/);
+  assert.equal(state.released, 0);
+  assert.equal(state.committed, 1);
 });
 
 test("Fehler beim Klonen oder Übernehmen erhalten das Original und entsperren beide Fenster", async (t) => {

@@ -3574,6 +3574,7 @@ test(
       "Umbenennen",
       "Dateinamen kopieren",
       "In eigenem Fenster öffnen",
+      "Zweite Ansicht öffnen",
       "Schließen",
       "Toolbar entpinnen",
     ]);
@@ -3629,6 +3630,7 @@ test(
       "Umbenennen",
       "Dateinamen kopieren",
       "In eigenem Fenster öffnen",
+      "Zweite Ansicht öffnen",
       "Schließen",
       "Sidebar entpinnen",
     ]);

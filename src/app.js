@@ -1114,7 +1114,7 @@ $("file-list").addEventListener("dragend", (event) => {
   if (!drag?.data || drag.handled || drag.cancelled || event.dataTransfer?.dropEffect !== "none") return;
   const outside = event.clientX < 0 || event.clientY < 0 || event.clientX >= innerWidth || event.clientY >= innerHeight;
   if (outside && Number.isFinite(event.screenX) && Number.isFinite(event.screenY) && (event.screenX !== 0 || event.screenY !== 0) &&
-      !windowTransfer.isClaimed(drag.data)) openDocumentWindow(drag.documentId, drag.data);
+      !windowTransfer.isClaimed(drag.data)) openDocumentWindow(drag.documentId, "move", drag.data);
 });
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && fileDrag) fileDrag.cancelled = true;
@@ -1196,31 +1196,41 @@ function removeDocument(doc) {
   renderAll({ animate });
   collectResources();
 }
-function openDocumentWindow(documentId, offered = null) {
-  const doc = documents.find((doc) => doc.id === documentId);
-  if (!doc || doc.kind !== "pdf" || !windowTransfer || busy || transferLocked) return;
-  const data = offered || windowTransfer.offer(documentId), url = new URL(location.href);
-  url.hash = `pdfhelper-transfer=${encodeURIComponent(JSON.stringify(data))}`;
+function openAppWindow(label, retry, data = null) {
+  const url = new URL(location.href);
+  url.hash = data ? `pdfhelper-transfer=${encodeURIComponent(JSON.stringify(data))}` : "";
   let child;
   try { child = window.open(url.href, "_blank", "popup,width=1100,height=800"); } catch {}
+  if (child) {
+    if ($("window-retry")) setHidden($("toast"), true);
+    return child;
+  }
+  message("Das neue Fenster wurde blockiert.", true);
+  clearTimeout(toastTimer);
+  const button = document.createElement("button");
+  button.type = "button";
+  button.id = "window-retry";
+  button.textContent = label;
+  button.addEventListener("click", retry);
+  $("toast").append(" ", button);
+  return null;
+}
+function openEmptyWindow() {
+  openAppWindow("Neues Fenster", openEmptyWindow);
+}
+const moveWindowLabel = "In eigenem Fenster öffnen", copyWindowLabel = "Zweite Ansicht öffnen";
+function openDocumentWindow(documentId, mode = "move", offered = null) {
+  const doc = documents.find((doc) => doc.id === documentId);
+  if (!doc || doc.kind !== "pdf" || !windowTransfer || busy || transferLocked) return;
+  const data = offered || windowTransfer.offer(documentId, mode);
+  const child = openAppWindow(mode === "copy" ? copyWindowLabel : moveWindowLabel, () => openDocumentWindow(documentId, mode), data);
   if (!child) {
     windowTransfer.withdraw(data);
-    message("Das neue Fenster wurde blockiert.", true);
-    clearTimeout(toastTimer);
-    const retry = document.createElement("button");
-    retry.type = "button";
-    retry.id = "detach-retry";
-    retry.textContent = "In eigenem Fenster öffnen";
-    retry.addEventListener("click", () => openDocumentWindow(documentId));
-    $("toast").append(" ", retry);
     return;
   }
-  if ($("detach-retry")) setHidden($("toast"), true);
-  const started = Date.now(), timer = setInterval(() => {
-    if (child.closed || Date.now() - started > 30000 || !documents.includes(doc)) {
-      clearInterval(timer);
-      if (documents.includes(doc)) windowTransfer.cancel(data);
-    }
+  const timer = setInterval(() => {
+    if (child.closed) windowTransfer.cancel(data);
+    if (!windowTransfer.hasOffer(data)) clearInterval(timer);
   }, 250);
 }
 function setTransferLock(locked) {
@@ -1236,9 +1246,17 @@ function setTransferLock(locked) {
   document.querySelector(".app-shell").inert = locked || updating;
   $("document-transfer-status").hidden = !locked;
 }
-async function receiveDocument(packet, position, signal) {
-  if (documents.some((doc) => doc.id === packet.document.id)) throw new Error("Dieses PDF ist im Zielfenster bereits geöffnet.");
+async function receiveDocument(packet, position, signal, mode) {
+  const copy = mode === "copy";
+  if (!copy && documents.some((doc) => doc.id === packet.document.id)) throw new Error("Dieses PDF ist im Zielfenster bereits geöffnet.");
   const restored = unpackDocument(packet, sources, assets);
+  const doc = restored.document;
+  if (copy) {
+    doc.id = uid();
+    doc.handle = null;
+    delete doc.positionKey;
+    delete doc.positionSaved;
+  }
   const incomingRenderer = new Renderer(restored.sources, restored.assets);
   const rollback = () => {
     for (const source of restored.sources.values()) source.password = "";
@@ -1263,9 +1281,9 @@ async function receiveDocument(packet, position, signal) {
         for (const [id, source] of restored.sources) sources.set(id, source);
         for (const [id, asset] of restored.assets) assets.set(id, asset);
         const index = documents.findIndex((doc) => doc.id === position?.target);
-        documents.splice(index < 0 ? documents.length : index + Number(position.after), 0, restored.document);
-        activate(restored.document);
-        message("PDF aus dem anderen Fenster übernommen.");
+        documents.splice(index < 0 ? documents.length : index + Number(position.after), 0, doc);
+        activate(doc);
+        message(copy ? "Zweite Ansicht geöffnet." : "PDF aus dem anderen Fenster übernommen.");
       },
     };
   } catch (error) {
@@ -4258,7 +4276,10 @@ document.addEventListener("contextmenu", (event) => {
         () => editName(named, doc.name, (value) => renameDocument(doc, value)),
         () => closeDocument(doc),
         [
-          ...(doc.kind === "pdf" && windowTransfer ? [contextItem("In eigenem Fenster öffnen", !!busy || transferLocked, async () => openDocumentWindow(doc.id))] : []),
+          ...(doc.kind === "pdf" && windowTransfer ? [
+            contextItem(moveWindowLabel, !!busy || transferLocked, async () => openDocumentWindow(doc.id)),
+            contextItem(copyWindowLabel, !!busy || transferLocked, async () => openDocumentWindow(doc.id, "copy")),
+          ] : []),
           ...resetFormItem(doc),
         ],
       );
@@ -5839,6 +5860,7 @@ async function printDocument() {
 const actions = {
   "toggle-comments": () => showComments(),
   open: openFiles,
+  "new-window": openEmptyWindow,
   save: () => saveDocument(),
   "save-as": () => saveDocument({ choose: true }),
   "toggle-recent": toggleRecent,
@@ -6074,10 +6096,10 @@ if (typeof BroadcastChannel === "function") {
   const appPath = new URL("../", import.meta.url).pathname;
   windowTransfer = setupWindowTransfer({
     channel: new BroadcastChannel(`pdfhelper:document-transfer:${appPath}`),
-    async prepare(id, signal) {
+    async prepare(id, signal, mode) {
       const doc = documents.find((doc) => doc.id === id);
       if (!doc) throw new Error("Das PDF ist im Ausgangsfenster nicht mehr geöffnet.");
-      const packet = packDocument(doc, sources, assets);
+      const packet = packDocument(mode === "copy" ? { ...doc, handle: null } : doc, sources, assets);
       for (const source of packet.sources) {
         const file = new File([await readBytes(source.file, { signal })], source.file.name, {
           type: source.file.type,
@@ -6086,7 +6108,7 @@ if (typeof BroadcastChannel === "function") {
         signal.throwIfAborted();
         source.file = file;
         source.handle = null;
-        Object.assign(sources.get(source.id), { file, handle: null });
+        if (mode === "move") Object.assign(sources.get(source.id), { file, handle: null });
       }
       return packet;
     },
@@ -6104,7 +6126,7 @@ if (typeof BroadcastChannel === "function") {
     try { data = parseDocumentDrag(decodeURIComponent(location.hash.slice("#pdfhelper-transfer=".length))); } catch {}
     history.replaceState(null, "", location.pathname + location.search);
     if (data) {
-      detachedWindow = true;
+      detachedWindow = data.mode !== "copy";
       void windowTransfer.request(data, { target: null, after: true }).catch(report);
     }
   }
