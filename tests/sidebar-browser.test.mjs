@@ -133,7 +133,9 @@ test("Browser: Ruhender Cursor folgt der PDF-Kante bei Zoom und Fensteränderung
   const b = await browser(t);
   await openBlankDocument(b, 3);
   await unpin(b);
-  await move(b, 200, 300);
+  await view(b, "fit-width");
+  const pointerX = await b.evaluate(() => document.querySelector("#pages-panel").offsetWidth + 24);
+  await move(b, pointerX, 300);
   await settle(b, false);
   await view(b, "fit-page");
   await settle(b, true);

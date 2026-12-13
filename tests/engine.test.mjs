@@ -715,7 +715,7 @@ test("Gespeicherte Formularinhalte werden auch aus untypischen Strukturen erkann
   assert.deepEqual(land.options, ["DE", "AT"]);
   assert.deepEqual(land.labels, ["Deutschland", "Österreich"]);
 });
-test("Exportwerte von Auswahlfeldern und Kontrollkästchen-Gruppen bleiben beim Speichern erhalten", async () => {
+test("Exportwerte von Auswahlfeldern und Kontrollkästchen-Gruppen bleiben beim Speichern erhalten", async (t) => {
   const data = await legacyForm(),
     info = await inspect(data);
   const payload = {
@@ -757,6 +757,13 @@ test("Exportwerte von Auswahlfeldern und Kontrollkästchen-Gruppen bleiben beim 
     [output.getPage(0).ref],
   );
   const { data: flat } = await assemble({ ...payload, options: { flatten: true } });
+  if (typeof Uint8Array.prototype.toHex !== "function") {
+    Object.defineProperty(Uint8Array.prototype, "toHex", {
+      configurable: true,
+      value() { return Buffer.from(this).toString("hex"); },
+    });
+    t.after(() => { delete Uint8Array.prototype.toHex; });
+  }
   const js = await pdfJs();
   const task = js.getDocument({ data: flat, isEvalSupported: false });
   try {

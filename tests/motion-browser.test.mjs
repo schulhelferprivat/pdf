@@ -138,12 +138,10 @@ test("Browser: Menüs und Dialoge blenden ein und aus und bleiben direkt bedienb
   });
   await b.wait(() => {
     const section = document.querySelector('[data-side-section="files"]');
-    const content = [...section.children].slice(1);
-    const height = content.reduce((sum, child) => {
-      const style = getComputedStyle(child);
-      return sum + child.getBoundingClientRect().height + parseFloat(style.marginTop) + parseFloat(style.marginBottom);
-    }, 0);
-    return Math.abs(parseFloat(getComputedStyle(section, "::details-content").height) - height) < 1;
+    const merge = section.querySelector(".file-merge");
+    const rect = merge.getBoundingClientRect();
+    const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    return getComputedStyle(section, "::details-content").opacity === "1" && !merge.inert && merge.contains(target);
   });
   assert.deepEqual(await b.evaluate(() => {
     const section = document.querySelector('[data-side-section="files"]');
