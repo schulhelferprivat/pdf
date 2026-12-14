@@ -93,3 +93,40 @@ test("Browser: Schneller Wechsel vom Rand auf die einfahrende Sidebar hält sie 
   await visible(b, "pages-panel", false);
   assert.deepEqual(b.errors, []);
 });
+
+test("Browser: Die Sidebar fährt bei frühem Verlassen der Randzone vollständig aus", { timeout: 30000 }, async (t) => {
+  const b = await setup(t, false);
+  for (const returnsToSidebar of [false, true]) {
+    const opening = await b.evaluate(async (returnsToSidebar) => {
+      const editor = document.querySelector("#editor");
+      const panel = document.querySelector("#pages-panel");
+      const workspace = document.querySelector("#workspace");
+      const movePointer = (x) => editor.dispatchEvent(new PointerEvent("pointermove", {
+        bubbles: true, pointerType: "mouse", clientX: x, clientY: 250,
+      }));
+      movePointer(80);
+      const transition = panel.getAnimations().find((animation) => animation.transitionProperty === "transform");
+      movePointer(700);
+      const continuesOpening = workspace.classList.contains("sidebar-visible") && panel.getAnimations().includes(transition);
+      await transition.finished.catch(() => {});
+      const fullyOpen = getComputedStyle(panel).opacity === "1" && workspace.classList.contains("sidebar-visible");
+      if (returnsToSidebar) {
+        movePointer(140);
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      return {
+        continuesOpening,
+        fullyOpen,
+        openingDuration: transition.effect.getTiming().duration,
+        visible: workspace.classList.contains("sidebar-visible"),
+      };
+    }, returnsToSidebar);
+    assert.deepEqual(opening, { continuesOpening: true, fullyOpen: true, openingDuration: 320, visible: true });
+    if (returnsToSidebar) {
+      await move(b, 701, 250);
+    }
+    await visible(b, "pages-panel", false);
+    assert.equal(await b.evaluate(() => getComputedStyle(document.querySelector("#pages-panel")).transitionDuration), "0.28s, 0.28s");
+  }
+  assert.deepEqual(b.errors, []);
+});

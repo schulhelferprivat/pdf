@@ -8,7 +8,8 @@ export function setupSidebar(shouldReserve) {
     menu = document.getElementById("context-menu"),
     scroller = document.getElementById("page-scroll"),
     flow = document.getElementById("page-flow"),
-    noHover = matchMedia("(hover: none)");
+    noHover = matchMedia("(hover: none)"),
+    reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   let pinned = readSidebarPinned(),
     keyboard = true,
     point = null,
@@ -16,6 +17,7 @@ export function setupSidebar(shouldReserve) {
     context = false,
     resizing = null,
     dragging = false,
+    hoverEntrance = null,
     geometryFrame = 0;
 
   function nearEdge(bounds) {
@@ -40,20 +42,38 @@ export function setupSidebar(shouldReserve) {
     });
   }
 
+  function holdHoverEntrance() {
+    const transition = panel.getAnimations().find((animation) => animation.transitionProperty === "transform");
+    if (!transition) return;
+    hoverEntrance = transition;
+    function releaseEntrance() {
+      if (hoverEntrance !== transition) return;
+      hoverEntrance = null;
+      sync();
+    }
+    transition.finished.then(() => {
+      if (hoverEntrance === transition) setTimeout(releaseEntrance, 120);
+    }, releaseEntrance);
+  }
+
   function sync() {
     const bounds = shell.getBoundingClientRect(),
       rect = panel.getBoundingClientRect(),
+      wasVisible = workspace.classList.contains("sidebar-visible"),
       inside = point && point.y >= bounds.top && point.y <= bounds.bottom &&
         point.x >= bounds.left && point.x <= bounds.right &&
         (nearEdge(bounds) ||
-          (workspace.classList.contains("sidebar-visible") && point.y >= rect.top &&
+          (wasVisible && point.y >= rect.top &&
             point.y <= rect.bottom && point.x <= bounds.left + panel.offsetWidth)),
       reserved = pinned && shouldReserve(),
-      visible = reserved || touchOpen || (!noHover.matches && inside) ||
+      hovered = !noHover.matches && inside,
+      heldOpen = reserved || touchOpen ||
         (keyboard && panel.contains(document.activeElement)) ||
-        (context && menu.matches(":popover-open")) || resizing !== null || dragging;
+        (context && menu.matches(":popover-open")) || resizing !== null || dragging,
+      visible = heldOpen || hovered || hoverEntrance !== null;
     workspace.classList.toggle("sidebar-reserved", reserved);
     workspace.classList.toggle("sidebar-visible", !!visible);
+    if (!wasVisible && hovered && !heldOpen && !reducedMotion.matches) holdHoverEntrance();
     panel.dataset.pinned = String(pinned);
     grip.hidden = !noHover.matches || !!visible;
     grip.setAttribute("aria-expanded", String(!!visible));
@@ -130,10 +150,16 @@ export function setupSidebar(shouldReserve) {
     resizing = null;
     dragging = false;
     touchOpen = false;
+    hoverEntrance = null;
     sync();
   });
   noHover.addEventListener("change", () => {
     touchOpen = false;
+    hoverEntrance = null;
+    sync();
+  });
+  reducedMotion.addEventListener("change", () => {
+    if (reducedMotion.matches) hoverEntrance = null;
     sync();
   });
   window.addEventListener("resize", sync);
