@@ -5358,10 +5358,25 @@ function openCrop() {
   commitPendingInput();
   if (active()?.pages.length) cropDialog.open(active());
 }
-async function cropPages({ document: doc, ids, margins, permanent }) {
+const croppedSuffix = " – zugeschnitten";
+function croppedCopy(doc) {
+  const { handle, positionKey, positionSaved, ...content } = doc,
+    copy = structuredClone(content);
+  copy.id = uid();
+  if (!copy.name.endsWith(croppedSuffix)) copy.name += croppedSuffix;
+  return copy;
+}
+function replaceDocument(doc, next) {
+  const index = documents.indexOf(doc);
+  addDocument(next);
+  removeDocument(doc);
+  moveDocument(next.id, index);
+}
+async function cropPages({ document: doc, ids, margins, permanent, newFile }) {
   const chosen = new Set(ids);
-  const crop = (images) =>
-    modify("Seiten zuschneiden", ({ pages }) => {
+  const crop = (images) => {
+    const target = newFile ? croppedCopy(doc) : doc;
+    edit(target, "Seiten zuschneiden", ({ pages }) => {
       for (const [index, page] of pages
         .filter((page) => chosen.has(page.id))
         .entries()) {
@@ -5369,6 +5384,11 @@ async function cropPages({ document: doc, ids, margins, permanent }) {
         if (images) replaceWithImage(page, { ...images, index });
       }
     });
+    if (newFile) {
+      for (const entry of target.history.past) entry.state.dirty = true;
+      replaceDocument(doc, target);
+    } else changed();
+  };
   if (permanent) {
     const pages = structuredClone(
       doc.pages.filter((page) => chosen.has(page.id)),
@@ -5400,10 +5420,14 @@ async function cropPages({ document: doc, ids, margins, permanent }) {
     });
     crop({ sourceId, formGroup: uid() });
   } else crop();
-  message(
+  const result =
     ids.length === 1
       ? "Eine Seite zugeschnitten."
-      : `${ids.length} Seiten zugeschnitten.`,
+      : `${ids.length} Seiten zugeschnitten.`;
+  message(
+    newFile
+      ? `${result}\nNoch nicht gespeichert: ${active().name}`
+      : result,
   );
 }
 const selectedIds = () => selectedPages().map((page) => page.id);

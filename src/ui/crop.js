@@ -274,8 +274,9 @@ export function setupCropDialog({ renderer, onApply }) {
     margins = emptyMargins();
     side = "bottom";
     session = new AbortController();
-    $("crop-permanent").checked = false;
-    $("crop-permanent-note").hidden = true;
+    $("crop-permanent").checked = true;
+    $("crop-permanent-note").hidden = false;
+    $("crop-new-file").checked = true;
     $("crop-error").textContent = "";
     dialog.returnValue = "cancel";
     dialog.showModal();
@@ -314,6 +315,7 @@ export function setupCropDialog({ renderer, onApply }) {
       ids: includedPages().map(({ id }) => id),
       margins,
       permanent: $("crop-permanent").checked,
+      newFile: $("crop-new-file").checked,
     };
     dialog.close("crop");
     release();

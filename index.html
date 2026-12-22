@@ -1154,16 +1154,18 @@
               Ränder zurücksetzen
             </button>
             <label class="checkbox-label crop-permanent"
-              ><input id="crop-permanent" type="checkbox" /> Abgeschnittenes
-              endgültig entfernen</label
+              ><input id="crop-permanent" type="checkbox" checked />
+              Abgeschnittenes endgültig entfernen</label
             >
-            <p id="crop-permanent-note" class="muted small" hidden>
-              Die zugeschnittenen Seiten werden zu Bildern mit bis zu 300 dpi.
-              Text, Formularfelder, Links und Inhaltsverzeichnis-Einträge gehen
-              auf diesen Seiten verloren. Rückgängig bleibt möglich, bis du das
-              Dokument schließt. Die Datei selbst ändert sich erst beim
-              Speichern.
+            <p id="crop-permanent-note" class="muted small">
+              Zugeschnittene Seiten werden zu Bildern (bis 300 dpi). Text,
+              Formularfelder, Links und Inhaltsverzeichnis-Einträge gehen dort
+              verloren.
             </p>
+            <label class="checkbox-label crop-new-file"
+              ><input id="crop-new-file" type="checkbox" checked /> Als neue
+              Datei öffnen und bisherige schließen</label
+            >
           </section>
         </div>
         <div class="crop-footer">
@@ -1282,9 +1284,12 @@
             </p>
             <p>
               Über die Schere schneidest du Seitenränder ab. Einzelne Seiten
-              lassen sich davon ausnehmen. Normalerweise wird der Rand nur
-              ausgeblendet und bleibt in der Datei. Für vertrauliche Inhalte
-              wähle „Abgeschnittenes endgültig entfernen“.
+              lassen sich davon ausnehmen. Der Rand wird endgültig entfernt, die
+              Seiten werden dabei zu Bildern. Ohne den Haken „Abgeschnittenes
+              endgültig entfernen“ bleibt der Text erhalten, der Rand steckt
+              dann aber unsichtbar weiter in der Datei. Das Ergebnis öffnet
+              sich als neue, noch nicht gespeicherte Datei. Ohne den zweiten
+              Haken änderst du das geöffnete Dokument.
             </p>
           </div>
         </section>

@@ -1927,6 +1927,9 @@ input[type="radio"] {
   margin: 0;
   line-height: 1.6;
 }
+.crop-new-file {
+  margin: 14px 0 0;
+}
 .crop-footer {
   display: flex;
   align-items: center;
@@ -1944,6 +1947,25 @@ input[type="radio"] {
 }
 .crop-dropped {
   color: var(--warn);
+}
+@media (max-width: 860px), (max-height: 780px) {
+  .crop-footer {
+    position: sticky;
+    z-index: 1;
+    bottom: -25px;
+    margin: 18px -25px -25px;
+    padding: 14px 25px 18px;
+    border-top: 1px solid var(--border);
+    background: #172031;
+  }
+}
+@media (max-width: 600px) {
+  .crop-footer {
+    bottom: -21px;
+    margin-inline: -21px;
+    margin-bottom: -21px;
+    padding-inline: 21px;
+  }
 }
 @media (max-width: 860px) {
   .crop-layout {

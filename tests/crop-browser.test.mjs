@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { browser } from "./helpers/browser.mjs";
 
 async function openSample(b, { pages = 3 } = {}) {
+  const opened = (await documentNames(b)).length;
   await b.evaluate(async (pages) => {
     const { pdfLib } = await import("./src/pdf/vendors.js");
     const lib = await pdfLib(),
@@ -42,6 +43,11 @@ async function openSample(b, { pages = 3 } = {}) {
     input.files = transfer.files;
     input.dispatchEvent(new Event("change"));
   }, pages);
+  await b.wait(
+    (opened) => document.querySelectorAll("#file-list .file-open").length > opened,
+    30000,
+    opened,
+  );
   await settled(b);
   await b.wait(
     (pages) => document.querySelectorAll("#page-list .page-item").length === pages,
@@ -78,6 +84,20 @@ async function openDialog(b) {
       document.querySelector("#crop-paper canvas"),
   );
 }
+const choose = (b, permanent, newFile) =>
+  b.evaluate(
+    (choices) => {
+      for (const [id, checked] of Object.entries(choices)) {
+        const input = document.querySelector(`#${id}`);
+        if (input.checked !== checked) input.click();
+      }
+    },
+    { "crop-permanent": permanent, "crop-new-file": newFile },
+  );
+const documentNames = (b) =>
+  b.evaluate(() =>
+    [...document.querySelectorAll("#file-list .file-open")].map((item) => item.textContent),
+  );
 const ratios = (b) =>
   b.evaluate(() =>
     [...document.querySelectorAll("#page-flow > *")].map((slot) =>
@@ -111,6 +131,7 @@ test("Browser: Zuschneiden kürzt gewählte Seiten, nimmt andere aus und lässt 
   assert.equal(await b.evaluate(() => document.querySelector("#crop-submit").disabled), true);
   await enter(b, "bottom", "20");
   await enter(b, "left", "10");
+  await choose(b, false, false);
   await b.evaluate(() => document.querySelectorAll("#crop-pages input")[2].click());
   assert.deepEqual(
     await b.evaluate(() => ({
@@ -211,6 +232,7 @@ test("Browser: Dark Mode hält Bilder nach dem Zuschneiden an der richtigen Stel
   assert.equal(await sample(180 / 300, 220 / 400), 255);
   await openDialog(b);
   await enter(b, "top", "40");
+  await choose(b, false, false);
   await click(b, "#crop-submit");
   await settled(b);
   assert.equal(await sample(180 / 300, 60 / 240), 255);
@@ -225,7 +247,7 @@ test("Browser: Endgültiges Zuschneiden ersetzt nur gewählte Seiten durch Bilde
     await openDialog(b);
     await enter(b, "bottom", "20");
     await b.evaluate(() => document.querySelectorAll("#crop-pages input")[2].click());
-    await click(b, "#crop-permanent");
+    await choose(b, true, false);
     await click(b, "#crop-submit");
   };
   await start();
@@ -274,5 +296,128 @@ test("Browser: Endgültiges Zuschneiden ersetzt nur gewählte Seiten durch Bilde
   await click(b, "#undo-button");
   await settled(b);
   assert.equal(await pageText(b), "KopfbereichFussbereich");
+  assert.deepEqual(b.errors, []);
+});
+
+test("Browser: Standard öffnet das endgültig zugeschnittene Ergebnis als neue Datei und schließt die alte", { timeout: 90000 }, async (t) => {
+  const b = await browser(t);
+  await openSample(b);
+  await openSample(b);
+  await b.evaluate(() => document.querySelectorAll("#file-list .file-open")[0].click());
+  await settled(b);
+  await click(b, '[data-action="rotate-page"]');
+  await settled(b);
+  await openDialog(b);
+  await choose(b, false, false);
+  await click(b, "#crop-dialog [data-close]");
+  await openDialog(b);
+  assert.deepEqual(
+    await b.evaluate(() => ["crop-permanent", "crop-new-file"].map((id) => document.getElementById(id).checked)),
+    [true, true],
+  );
+  assert.equal(await b.evaluate(() => document.querySelector("#crop-permanent-note").hidden), false);
+  await enter(b, "bottom", "20");
+  await b.evaluate(() => document.querySelectorAll("#crop-pages input")[2].click());
+  await click(b, "#crop-submit");
+  await b.wait(() => document.querySelector("#document-title .document-title-name").textContent === "beispiel – zugeschnitten");
+  await settled(b);
+  assert.deepEqual(await documentNames(b), ["beispiel – zugeschnitten", "beispiel"]);
+  assert.deepEqual(await ratios(b), [1.667, 1.667, 0.75]);
+  assert.equal(await pageText(b), "");
+  await click(b, "#undo-button");
+  await settled(b);
+  assert.deepEqual(await ratios(b), [1.333, 1.333, 0.75]);
+  assert.equal(await pageText(b), "KopfbereichFussbereich");
+  await click(b, "#undo-button");
+  await settled(b);
+  assert.deepEqual(await ratios(b), [0.75, 1.333, 0.75]);
+  await click(b, '#file-list li [data-action="close-document"]');
+  await b.wait(() => document.querySelector("#confirm-dialog").open);
+  await click(b, '#confirm-dialog [value="cancel"]');
+  assert.deepEqual(b.errors, []);
+});
+
+test("Browser: Neue Datei ohne endgültiges Entfernen behält Text, Abbruch behält die alte Datei", { timeout: 90000 }, async (t) => {
+  const b = await browser(t);
+  await openSample(b);
+  await openDialog(b);
+  await enter(b, "bottom", "20");
+  await click(b, "#crop-submit");
+  await click(b, "#cancel-job");
+  await settled(b);
+  assert.deepEqual(await documentNames(b), ["beispiel"]);
+  assert.deepEqual(await ratios(b), [0.75, 1.333, 0.75]);
+  for (let round = 0; round < 2; round++) {
+    await openDialog(b);
+    await enter(b, "bottom", "20");
+    await choose(b, false, true);
+    await click(b, "#crop-submit");
+    await settled(b);
+    assert.deepEqual(await documentNames(b), ["beispiel – zugeschnitten"]);
+    assert.equal(await pageText(b), "Kopfbereich");
+  }
+  assert.deepEqual(await ratios(b), [1.172, 2.083, 1.172]);
+  assert.deepEqual(b.errors, []);
+});
+
+test("Browser: Speichern der neuen Datei lässt das Original unberührt und behält den Passwortschutz", { timeout: 90000 }, async (t) => {
+  const b = await browser(t);
+  await b.evaluate(async () => {
+    const { pdfLib } = await import("./src/pdf/vendors.js");
+    const pdf = await (await pdfLib()).PDFDocument.create();
+    pdf.addPage([300, 400]).drawText("Beispiel", { x: 40, y: 300 });
+    pdf.encrypt({ userPassword: "test-secret", ownerPassword: "test-owner", algorithm: "AES-256" });
+    const root = await navigator.storage.getDirectory(),
+      handle = await root.getFileHandle("Original.pdf", { create: true }),
+      stream = await handle.createWritable();
+    window.originalBytes = String(await pdf.save());
+    await stream.write(new Uint8Array(window.originalBytes.split(",")));
+    await stream.close();
+    window.showOpenFilePicker = async () => [handle];
+    window.showSaveFilePicker = async ({ suggestedName }) => {
+      window.suggestedName = suggestedName;
+      return root.getFileHandle("Neu.pdf", { create: true });
+    };
+    document.querySelector('[data-action="open"]').click();
+  });
+  await b.wait(() => document.querySelector("#password-dialog").open);
+  await b.evaluate(() => {
+    document.querySelector("#input-password").value = "test-secret";
+    document.querySelector("#password-form").requestSubmit();
+  });
+  await settled(b);
+  await openDialog(b);
+  await enter(b, "bottom", "20");
+  await click(b, "#crop-submit");
+  await b.wait(() => document.querySelector("#document-title .document-title-name").textContent === "Original – zugeschnitten");
+  await settled(b);
+  await click(b, "#save-button");
+  await b.wait(() => document.querySelector("#toast").textContent.startsWith("Gespeichert"));
+  const result = await b.evaluate(async () => {
+    const root = await navigator.storage.getDirectory(),
+      read = async (name) => new Uint8Array(await (await (await root.getFileHandle(name)).getFile()).arrayBuffer()),
+      saved = await read("Neu.pdf"),
+      { pdfLib } = await import("./src/pdf/vendors.js"),
+      { PDFDocument } = await pdfLib();
+    let locked = false;
+    try {
+      await PDFDocument.load(saved);
+    } catch {
+      locked = true;
+    }
+    const pdf = await PDFDocument.load(saved, { password: "test-secret" });
+    return {
+      name: window.suggestedName,
+      untouched: String(await read("Original.pdf")) === window.originalBytes,
+      locked,
+      size: pdf.getPage(0).getSize(),
+    };
+  });
+  assert.deepEqual(result, {
+    name: "Original – zugeschnitten.pdf",
+    untouched: true,
+    locked: true,
+    size: { width: 300, height: 320 },
+  });
   assert.deepEqual(b.errors, []);
 });
