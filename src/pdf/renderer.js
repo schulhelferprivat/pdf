@@ -11,6 +11,31 @@ import {
 import { destinationIndex, generateOutline } from "./outline.js";
 import { darkenCanvas, darkTextColor } from "./dark.js";
 import { ruleSegments } from "../core/columns.js";
+import { visibleText } from "../core/crop.js";
+const cropKey = ({ crop }) =>
+  crop ? [crop.x, crop.y, crop.width, crop.height].join(",") : "";
+function pageViewport(sourcePage, page, scale) {
+  const viewport = sourcePage.getViewport({
+      scale,
+      rotation: normalizeAngle((page.baseRotation || 0) + page.rotation),
+    }),
+    { crop } = page;
+  if (!(crop?.width > 0 && crop.height > 0)) return viewport;
+  const viewBox = [
+    crop.x,
+    crop.y,
+    crop.x + crop.width,
+    crop.y + crop.height,
+  ];
+  if (viewBox.every((value, i) => Math.abs(value - viewport.viewBox[i]) < 0.001))
+    return viewport;
+  return new viewport.constructor({
+    viewBox,
+    userUnit: viewport.userUnit,
+    scale,
+    rotation: viewport.rotation,
+  });
+}
 export class Renderer {
   constructor(sources, assets) {
     this.sources = sources;
@@ -25,6 +50,7 @@ export class Renderer {
     this.texts = new Map();
     this.rulings = new Map();
     this.imageRotations = new WeakMap();
+    this.imageCrops = new WeakMap();
   }
   async source(id) {
     if (!this.documents.has(id)) {
@@ -121,10 +147,13 @@ export class Renderer {
             "RenderingCancelledException",
           );
         const angle = normalizeAngle((page.baseRotation || 0) + page.rotation);
-        const viewport = sourcePage.getViewport({
-          scale: effective,
-          rotation: angle,
-        });
+        const viewport = pageViewport(sourcePage, page, effective);
+        const visibleArea = cropKey(page);
+        if (darkMode && this.imageCrops.get(sourcePage) !== visibleArea) {
+          sourcePage.imageCoordinates = null;
+          this.imageRotations.delete(sourcePage);
+          this.imageCrops.set(sourcePage, visibleArea);
+        }
         const needsCoordinates = darkMode && !sourcePage.imageCoordinates;
         const task = sourcePage.render({
           canvasContext: ctx,
@@ -310,25 +339,26 @@ export class Renderer {
     if (!page.sourceId) return null;
     const lib = await pdfJs();
     const { sourcePage } = await this.sourcePage(page);
+    const content = await sourcePage.getTextContent();
     return new lib.TextLayer({
-      textContentSource: sourcePage.streamTextContent(),
+      textContentSource: {
+        ...content,
+        items: visibleText(content.items, page.crop),
+      },
       container,
-      viewport: sourcePage.getViewport({
-        scale,
-        rotation: normalizeAngle((page.baseRotation || 0) + page.rotation),
-      }),
+      viewport: pageViewport(sourcePage, page, scale),
     });
   }
   pageText(page) {
     if (!page.sourceId) return Promise.resolve(null);
-    const key = `${page.sourceId}:${page.index}`;
+    const key = `${page.sourceId}:${page.index}:${cropKey(page)}`;
     if (!this.texts.has(key)) {
       const promise = (async () => {
         this.uses.set(page.sourceId, (this.uses.get(page.sourceId) || 0) + 1);
         try {
           const { sourcePage } = await this.sourcePage(page);
           const content = await sourcePage.getTextContent();
-          return content.items.flatMap((item) =>
+          return visibleText(content.items, page.crop).flatMap((item) =>
             item.str === undefined
               ? []
               : item.hasEOL
@@ -466,7 +496,7 @@ export class Renderer {
       if (!ids.has(id)) this.outlines.delete(id);
     for (const cache of [this.texts, this.rulings])
       for (const key of cache.keys())
-        if (!ids.has(key.slice(0, key.lastIndexOf(":")))) cache.delete(key);
+        if (!ids.has(key.split(":")[0])) cache.delete(key);
     for (const [id, promise] of this.documents)
       if (!ids.has(id) && !this.uses.get(id)) {
         this.documents.delete(id);

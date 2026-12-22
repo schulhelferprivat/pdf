@@ -50,11 +50,14 @@ import {
   zipOutputs,
   renderOutput,
   printOutputs,
+  rasterizePages,
   printing,
   cleanupExports,
 } from "./pdf/export.js";
 import { layoutPlan } from "./pdf/layout.js";
 import { icon, installIcons, cursorIcon } from "./ui/icons.js";
+import { applyCrop, rectOutside, replaceWithImage } from "./core/crop.js";
+import { setupCropDialog } from "./ui/crop.js";
 import { setupPwa } from "./pwa/app.js";
 import { setHidden, setupDisclosures, fadeContent, cancelContentFade, holdEntrance } from "./ui/motion.js";
 import { setupPanelResizing } from "./ui/panels.js";
@@ -115,6 +118,10 @@ const sidebar = setupSidebar(() => documents.length > 0 &&
 const syncSidebar = sidebar.sync;
 setupPanelResizing();
 const toolbar = setupToolbar();
+const cropDialog = setupCropDialog({
+  renderer,
+  onApply: (request) => void cropPages(request).catch(report),
+});
 function message(text, error = false) {
   const toast = $("toast");
   clearTimeout(toastTimer);
@@ -606,7 +613,7 @@ function annotationEntries(doc) {
         }),
       ...(pageLinks.get(linkKey(page)) || []).flatMap((link, linkIndex) => {
         const label = linkLabel(doc, link);
-        if (!label) return [];
+        if (!label || rectOutside(page.crop, link.rect)) return [];
         const rect = displayRect(page, link.rect);
         return [
           {
@@ -1558,6 +1565,7 @@ function previewKey(doc, page, slot) {
     page.index,
     page.rotation,
     page.baseRotation,
+    page.crop,
     page.elements,
     (page.widgets || []).map(
       (widget) => doc.formValues[fieldKey(page, widget.name)],
@@ -2648,6 +2656,7 @@ async function renderLinks(page, generation) {
   const doc = active();
   if (generation !== renderGeneration || !doc) return;
   for (const [index, link] of links.entries()) {
+    if (rectOutside(page.crop, link.rect)) continue;
     const anchor = document.createElement("a");
     anchor.dataset.link = String(index);
     if (link.url) {
@@ -2838,6 +2847,8 @@ function updateFormControl(input, widget, value) {
   } else input.value = value ?? "";
   input.classList.toggle("field-missing", widget.required && blankValue(value));
 }
+const usableWidget = (page, widget) =>
+  widget.type !== "unsupported" && !rectOutside(page.crop, widget.rect);
 function renderForms() {
   $("form-layer").replaceChildren();
   const page = current(),
@@ -2845,7 +2856,7 @@ function renderForms() {
   if (!page) return;
   const controls = [];
   for (const [index, widget] of (page.widgets || []).entries()) {
-    if (widget.type === "unsupported") continue;
+    if (!usableWidget(page, widget)) continue;
     const key = fieldKey(page, widget.name),
       value = doc.formValues[key] ?? widget.value;
     const width = widget.rect[2] - widget.rect[0],
@@ -3011,7 +3022,7 @@ $("form-layer").addEventListener("keydown", (event) => {
     index >= 0 &&
     index < doc.pages.length &&
     !(doc.pages[index].widgets || []).some(
-      (widget) => widget.type !== "unsupported" && !widget.readonly,
+      (widget) => usableWidget(doc.pages[index], widget) && !widget.readonly,
     )
   )
     index += step;
@@ -3029,7 +3040,7 @@ function missingRequired(doc) {
       if (
         widget.required &&
         !widget.readonly &&
-        widget.type !== "unsupported" &&
+        usableWidget(page, widget) &&
         !missing.has(key) &&
         blankValue(doc.formValues[key] ?? widget.value)
       )
@@ -5343,6 +5354,58 @@ function rotatePages(delta, ids) {
         page.rotation = normalizeAngle(page.rotation + delta);
   });
 }
+function openCrop() {
+  commitPendingInput();
+  if (active()?.pages.length) cropDialog.open(active());
+}
+async function cropPages({ document: doc, ids, margins, permanent }) {
+  const chosen = new Set(ids);
+  const crop = (images) =>
+    modify("Seiten zuschneiden", ({ pages }) => {
+      for (const [index, page] of pages
+        .filter((page) => chosen.has(page.id))
+        .entries()) {
+        applyCrop(page, margins);
+        if (images) replaceWithImage(page, { ...images, index });
+      }
+    });
+  if (permanent) {
+    const pages = structuredClone(
+      doc.pages.filter((page) => chosen.has(page.id)),
+    );
+    for (const page of pages) applyCrop(page, margins);
+    const data = await runJob("Seiten werden endgültig zugeschnitten", (job) =>
+      rasterizePages(doc, pages, sources, assets, job),
+    );
+    const keptSources = new Set(
+        doc.pages
+          .filter((page) => page.sourceId && !chosen.has(page.id))
+          .map((page) => page.sourceId),
+      ),
+      total = [...keptSources].reduce(
+        (sum, id) => sum + sources.get(id).file.size,
+        data.byteLength,
+      );
+    if (total > limits.totalBytes)
+      throw new Error(
+        "Das zugeschnittene Dokument wäre größer als 150 MiB. Bitte weniger Seiten auf einmal zuschneiden.",
+      );
+    const sourceId = uid();
+    sources.set(sourceId, {
+      id: sourceId,
+      file: new File([data], safeName(doc.name), { type: "application/pdf" }),
+      password: "",
+      fingerprint: uid(),
+      handle: null,
+    });
+    crop({ sourceId, formGroup: uid() });
+  } else crop();
+  message(
+    ids.length === 1
+      ? "Eine Seite zugeschnitten."
+      : `${ids.length} Seiten zugeschnitten.`,
+  );
+}
 const selectedIds = () => selectedPages().map((page) => page.id);
 function canMovePages(doc, ids, direction) {
   const set = new Set(ids);
@@ -5911,6 +5974,7 @@ const actions = {
     const ids = selectedIds();
     rotatePages(90, ids.length ? ids : [active()?.current].filter(Boolean));
   },
+  "open-crop": openCrop,
   "open-layout": openLayout,
   print: printDocument,
   "navigation-back": navigateBack,

@@ -514,6 +514,74 @@ function restoreElements(lib, source) {
     return elements;
   });
 }
+function applyCropBox(target, crop) {
+  if (!crop) return;
+  const existing = target.getCropBox();
+  if (
+    ["x", "y", "width", "height"].some(
+      (key) => Math.abs(existing[key] - crop[key]) > 0.001,
+    )
+  )
+    target.setCropBox(crop.x, crop.y, crop.width, crop.height);
+}
+function contentText(lib, source, node) {
+  const contents = node.Contents(),
+    streams =
+      contents instanceof lib.PDFArray
+        ? contents.asArray().map((entry) => source.context.lookup(entry))
+        : [contents];
+  return streams
+    .filter(Boolean)
+    .map((stream) =>
+      lib.arrayAsString(
+        stream instanceof lib.PDFRawStream
+          ? lib.decodePDFRawStream(stream).decode()
+          : stream.getUnencodedContents(),
+      ),
+    )
+    .join("\n");
+}
+function inheritsPageResources(lib, source, resources) {
+  const name = (key) => lib.PDFName.of(key),
+    entries = (key) =>
+      (resources.lookupMaybe(name(key), lib.PDFDict)?.values() || []).map(
+        (value) => source.context.lookup(value),
+      );
+  return (
+    entries("XObject").some(
+      (object) =>
+        object?.dict?.get(name("Subtype")) === name("Form") &&
+        !object.dict.has(name("Resources")),
+    ) ||
+    entries("Font").some(
+      (font) =>
+        font?.get?.(name("Subtype")) === name("Type3") &&
+        !font.has(name("Resources")),
+    )
+  );
+}
+function dropUnusedImages(lib, source, node) {
+  const name = (key) => lib.PDFName.of(key),
+    resources = node.Resources(),
+    objects = resources?.lookupMaybe(name("XObject"), lib.PDFDict);
+  if (!objects || inheritsPageResources(lib, source, resources)) return;
+  let content;
+  try {
+    content = contentText(lib, source, node);
+  } catch {
+    return;
+  }
+  if (/\/[^\s/]*#/.test(content)) return;
+  const unused = objects
+    .keys()
+    .filter((key) => !content.includes(key.asString()));
+  if (!unused.length) return;
+  const kept = objects.clone(),
+    next = resources.clone();
+  for (const key of unused) kept.delete(key);
+  next.set(name("XObject"), kept);
+  node.set(name("Resources"), next);
+}
 export async function assemble(payload, progress = () => {}) {
   const lib = await pdfLib();
   const output = await lib.PDFDocument.create();
@@ -549,12 +617,22 @@ export async function assemble(payload, progress = () => {}) {
     applyValues(lib, source, payload.document.formValues, entries[0].formGroup);
     const copier = lib.PDFObjectCopier.for(source.context, output.context);
     const mappings = [];
+    const included = new Set(entries.map((page) => page.index)),
+      omitted = source
+        .getPages()
+        .filter((_, index) => !included.has(index));
+    if (omitted.length) {
+      const nothing = output.context.register(lib.PDFNull);
+      for (const page of omitted)
+        copier.traversedObjects.set(page.ref, nothing);
+    }
     for (const page of entries) {
       const original = source.getPage(page.index);
       const node = original.node.clone();
       node.delete(lib.PDFName.of("Annots"));
       node.delete(lib.PDFName.of("A"));
       node.delete(lib.PDFName.of("AA"));
+      if (omitted.length) dropUnusedImages(lib, source, node);
       const copied = copier.copy(node);
       const ref = output.context.register(copied);
       const target = lib.PDFPage.of(copied, ref, output);
@@ -618,6 +696,7 @@ export async function assemble(payload, progress = () => {}) {
     target.setRotation(
       lib.degrees(normalizeAngle((page.baseRotation || 0) + page.rotation)),
     );
+    applyCropBox(target, page.crop);
     await (annotate ? annotateElements : drawElements)(
       lib,
       output,
@@ -705,6 +784,17 @@ export async function imagePdf(data, mime) {
   const image =
     mime === "image/png" ? await doc.embedPng(data) : await doc.embedJpg(data);
   drawImagePage(doc, image);
+  return { data: await doc.save() };
+}
+export async function pageImagesPdf(images, progress = () => {}) {
+  const lib = await pdfLib();
+  const doc = await lib.PDFDocument.create();
+  for (const [index, { bytes, mime, width, height }] of images.entries()) {
+    const image =
+      mime === "image/png" ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
+    doc.addPage([width, height]).drawImage(image, { x: 0, y: 0, width, height });
+    progress((index + 1) / images.length);
+  }
   return { data: await doc.save() };
 }
 export function drawImagePage(doc, image) {

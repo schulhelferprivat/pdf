@@ -226,6 +226,14 @@
               title="Seite drehen (90° nach rechts)"
               disabled
             ></button>
+            <button
+              data-action="open-crop"
+              class="icon-button document-action"
+              data-icon="scissors"
+              aria-label="Seiten zuschneiden"
+              title="Seiten zuschneiden"
+              disabled
+            ></button>
             <span class="toolbar-divider" aria-hidden="true"></span>
             <div
               class="history-group"
@@ -1014,6 +1022,169 @@
         </div>
       </form>
     </dialog>
+    <dialog id="crop-dialog" class="dialog crop-dialog" aria-labelledby="crop-title">
+      <form id="crop-form" novalidate>
+        <div class="dialog-header">
+          <h2 id="crop-title">Seiten zuschneiden</h2>
+          <button
+            type="button"
+            class="icon-button"
+            data-close
+            data-icon="close"
+            aria-label="Schließen"
+          ></button>
+        </div>
+        <div class="crop-layout">
+          <section class="crop-selection" aria-label="Seiten zum Zuschneiden">
+            <div class="crop-selection-actions">
+              <button type="button" id="crop-all" class="text-button">Alle</button>
+              <button type="button" id="crop-none" class="text-button">Keine</button>
+            </div>
+            <ul id="crop-pages" class="crop-pages"></ul>
+          </section>
+          <section class="crop-preview" aria-label="Vorschau">
+            <div class="crop-view" id="crop-view">
+              <div class="crop-paper" id="crop-paper">
+                <span class="crop-shade"></span>
+                <div class="crop-frame" aria-hidden="true">
+                    <span class="crop-handle" data-crop-edges="top"></span>
+                    <span class="crop-handle" data-crop-edges="bottom"></span>
+                    <span class="crop-handle" data-crop-edges="left"></span>
+                    <span class="crop-handle" data-crop-edges="right"></span>
+                    <span class="crop-handle" data-crop-edges="top left"></span>
+                    <span class="crop-handle" data-crop-edges="top right"></span>
+                    <span class="crop-handle" data-crop-edges="bottom left"></span>
+                    <span class="crop-handle" data-crop-edges="bottom right"></span>
+                </div>
+              </div>
+            </div>
+            <div class="crop-navigation">
+              <button
+                type="button"
+                id="crop-previous"
+                class="icon-button"
+                data-icon="left"
+                aria-label="Vorherige Seite"
+              ></button>
+              <output id="crop-page-label"></output>
+              <button
+                type="button"
+                id="crop-next"
+                class="icon-button"
+                data-icon="right"
+                aria-label="Nächste Seite"
+              ></button>
+              <label class="checkbox-label"
+                ><input id="crop-include" type="checkbox" checked /> Diese Seite
+                zuschneiden</label
+              >
+            </div>
+            <p id="crop-error" class="error-text" role="alert"></p>
+          </section>
+          <section class="crop-controls" aria-label="Ränder">
+            <div class="crop-fields">
+                <label
+                  >Oben<span class="crop-input"
+                    ><input
+                      id="crop-top"
+                      type="number"
+                      min="0"
+                      max="95"
+                      step="0.1"
+                      value="0"
+                      inputmode="decimal"
+                      aria-label="Rand oben in Prozent"
+                    /><span aria-hidden="true">%</span></span
+                  ><span class="muted crop-length" data-crop-length="top"></span
+                ></label>
+                <label
+                  >Unten<span class="crop-input"
+                    ><input
+                      id="crop-bottom"
+                      type="number"
+                      min="0"
+                      max="95"
+                      step="0.1"
+                      value="0"
+                      inputmode="decimal"
+                      aria-label="Rand unten in Prozent"
+                    /><span aria-hidden="true">%</span></span
+                  ><span class="muted crop-length" data-crop-length="bottom"></span
+                ></label>
+                <label
+                  >Links<span class="crop-input"
+                    ><input
+                      id="crop-left"
+                      type="number"
+                      min="0"
+                      max="95"
+                      step="0.1"
+                      value="0"
+                      inputmode="decimal"
+                      aria-label="Rand links in Prozent"
+                    /><span aria-hidden="true">%</span></span
+                  ><span class="muted crop-length" data-crop-length="left"></span
+                ></label>
+                <label
+                  >Rechts<span class="crop-input"
+                    ><input
+                      id="crop-right"
+                      type="number"
+                      min="0"
+                      max="95"
+                      step="0.1"
+                      value="0"
+                      inputmode="decimal"
+                      aria-label="Rand rechts in Prozent"
+                    /><span aria-hidden="true">%</span></span
+                  ><span class="muted crop-length" data-crop-length="right"></span
+                ></label>
+            </div>
+            <div role="group" aria-labelledby="crop-presets-label">
+              <span id="crop-presets-label" class="crop-presets-label"></span>
+              <div class="crop-presets">
+                  <button type="button" data-crop-preset="5" aria-pressed="false">5 %</button>
+                  <button type="button" data-crop-preset="6.2" aria-pressed="false">6,2 %</button>
+                  <button type="button" data-crop-preset="10" aria-pressed="false">10 %</button>
+                  <button type="button" data-crop-preset="15" aria-pressed="false">15 %</button>
+                  <button type="button" data-crop-preset="20" aria-pressed="false">20 %</button>
+              </div>
+            </div>
+            <button type="button" id="crop-reset" class="text-button">
+              Ränder zurücksetzen
+            </button>
+            <label class="checkbox-label crop-permanent"
+              ><input id="crop-permanent" type="checkbox" /> Abgeschnittenes
+              endgültig entfernen</label
+            >
+            <p id="crop-permanent-note" class="muted small" hidden>
+              Die zugeschnittenen Seiten werden zu Bildern mit bis zu 300 dpi.
+              Text, Formularfelder, Links und Inhaltsverzeichnis-Einträge gehen
+              auf diesen Seiten verloren. Rückgängig bleibt möglich, bis du das
+              Dokument schließt. Die Datei selbst ändert sich erst beim
+              Speichern.
+            </p>
+          </section>
+        </div>
+        <div class="crop-footer">
+          <div>
+            <p id="crop-summary" class="muted" aria-live="polite"></p>
+            <p id="crop-dropped" class="crop-dropped" hidden></p>
+          </div>
+          <div class="dialog-actions">
+            <button type="button" data-close>Abbrechen</button
+            ><button
+              type="submit"
+              id="crop-submit"
+              class="button-primary"
+              data-icon="scissors"
+            >
+              Zuschneiden
+            </button>
+          </div>
+        </div>
+      </form>
+    </dialog>
     <dialog id="busy-dialog" class="dialog busy-dialog">
       <div class="busy-spinner"></div>
       <h2 id="busy-title">PDF wird vorbereitet</h2>
@@ -1108,6 +1279,12 @@
               ein Doppelklick auf einen Text bearbeitet ihn erneut. Im
               Auswahlmodus klickst du vorhandene Formularfelder direkt an, um
               sie auszufüllen.
+            </p>
+            <p>
+              Über die Schere schneidest du Seitenränder ab. Einzelne Seiten
+              lassen sich davon ausnehmen. Normalerweise wird der Rand nur
+              ausgeblendet und bleibt in der Datei. Für vertrauliche Inhalte
+              wähle „Abgeschnittenes endgültig entfernen“.
             </p>
           </div>
         </section>

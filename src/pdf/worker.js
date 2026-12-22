@@ -1,5 +1,5 @@
 import { describeError } from "../core/errors.js";
-import { assemble, inspect, imagePdf } from "./engine.js";
+import { assemble, inspect, imagePdf, pageImagesPdf } from "./engine.js";
 import { tiffPdf } from "./tiff.js";
 self.onmessage = async ({ data }) => {
   try {
@@ -8,6 +8,8 @@ self.onmessage = async ({ data }) => {
         ? await tiffPdf(data.payload.data, (value) => self.postMessage({ id: data.id, type: "progress", value }))
         : data.task === "image-pdf"
         ? await imagePdf(data.payload.data, data.payload.mime)
+        : data.task === "page-images-pdf"
+        ? await pageImagesPdf(data.payload.images, (value) => self.postMessage({ id: data.id, type: "progress", value }))
         : data.task === "inspect"
           ? await inspect(data.payload.data, data.payload.password)
           : await assemble(data.payload, (value) =>

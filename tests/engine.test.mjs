@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { pdfLib, pdfJs } from "../src/pdf/vendors.js";
 import { assemble, inspect } from "../src/pdf/engine.js";
 import { createPage } from "../src/core/model.js";
+import { applyCrop } from "../src/core/crop.js";
 const lib = await pdfLib();
 const fontBytes = await Promise.all(
   ["Regular", "Bold"].map(
@@ -983,4 +984,113 @@ test("Zu langer Formulartext wird beim Speichern verkleinert und automatische Gr
       ["mehrzeilig", null],
     ],
   );
+});
+test("Zuschnitt wird als sichtbarer Seitenbereich exportiert", async () => {
+  const doc = await lib.PDFDocument.create();
+  doc.addPage([300, 400]);
+  doc.addPage([300, 400]);
+  const data = new Uint8Array(await doc.save()),
+    info = await inspect(data),
+    pages = info.pages.map((page, i) => createPage("source", i, page, "group"));
+  applyCrop(pages[0], { top: 0, bottom: 25, left: 10, right: 0 });
+  const payload = (options) => ({
+    fontBytes,
+    sources: [{ id: "source", data }],
+    document: { pages, formValues: {} },
+    options,
+  });
+  const result = await lib.PDFDocument.load((await assemble(payload())).data);
+  assert.deepEqual(result.getPage(0).getCropBox(), { x: 30, y: 100, width: 270, height: 300 });
+  assert.deepEqual(result.getPage(0).getSize(), { width: 300, height: 400 });
+  assert.deepEqual(result.getPage(1).getCropBox(), { x: 0, y: 0, width: 300, height: 400 });
+  assert.deepEqual(
+    (await inspect((await assemble(payload())).data)).pages[0].crop,
+    pages[0].crop,
+  );
+});
+test("Drucklayout übernimmt nur den zugeschnittenen Bereich", async () => {
+  const doc = await lib.PDFDocument.create();
+  doc.addPage([300, 400]).drawText("Beispiel", { x: 40, y: 200 });
+  const data = new Uint8Array(await doc.save()),
+    info = await inspect(data),
+    page = createPage("source", 0, info.pages[0], "group");
+  applyCrop(page, { top: 0, bottom: 25, left: 10, right: 0 });
+  const { data: output } = await assemble({
+      fontBytes,
+      sources: [{ id: "source", data }],
+      document: { pages: [page], formValues: {} },
+      options: { layout: { perSheet: 2, students: 1, autoOrientation: true } },
+    }),
+    result = await lib.PDFDocument.load(output),
+    boxes = result.context
+      .enumerateIndirectObjects()
+      .map(([, object]) => object?.dict?.get(lib.PDFName.of("BBox"))?.toString())
+      .filter(Boolean);
+  assert.ok(boxes.includes("[ 30 100 300 400 ]"), boxes.join());
+});
+test("Export enthält keine Inhalte weggelassener Seiten über Links oder gemeinsame Ressourcen", async () => {
+  const doc = await lib.PDFDocument.create(),
+    kept = doc.addPage([300, 400]),
+    omitted = doc.addPage([300, 400]),
+    marker = (name) =>
+      doc.context.register(
+        doc.context.stream(`q Q %${name}`, {
+          Type: "XObject",
+          Subtype: "Form",
+          BBox: [0, 0, 10, 10],
+          Resources: {},
+        }),
+      ),
+    resources = doc.context.register(
+      doc.context.obj({
+        XObject: { Sichtbar: marker("BEHALTEN"), Verborgen: marker("ENTFERNT") },
+      }),
+    );
+  for (const [page, name] of [
+    [kept, "Sichtbar"],
+    [omitted, "Verborgen"],
+  ]) {
+    page.node.set(lib.PDFName.of("Resources"), resources);
+    page.node.set(
+      lib.PDFName.of("Contents"),
+      doc.context.register(doc.context.stream(`/${name} Do %INHALT-${name}`)),
+    );
+  }
+  kept.node.addAnnot(
+    doc.context.register(
+      doc.context.obj({
+        Type: "Annot",
+        Subtype: "Link",
+        Rect: [10, 10, 40, 40],
+        Dest: [omitted.ref, "Fit"],
+      }),
+    ),
+  );
+  const data = new Uint8Array(await doc.save()),
+    info = await inspect(data),
+    { data: output } = await assemble({
+      fontBytes,
+      sources: [{ id: "source", data }],
+      document: {
+        pages: [createPage("source", 0, info.pages[0], "group")],
+        formValues: {},
+      },
+    }),
+    result = await lib.PDFDocument.load(output),
+    content = result.context
+      .enumerateIndirectObjects()
+      .filter(([, object]) => object instanceof lib.PDFRawStream)
+      .map(([, stream]) => {
+        try {
+          return lib.arrayAsString(lib.decodePDFRawStream(stream).decode());
+        } catch {
+          return "";
+        }
+      })
+      .join("\n");
+  assert.equal(result.getPageCount(), 1);
+  assert.match(content, /INHALT-Sichtbar/);
+  assert.match(content, /BEHALTEN/);
+  assert.doesNotMatch(content, /INHALT-Verborgen/);
+  assert.doesNotMatch(content, /ENTFERNT/);
 });

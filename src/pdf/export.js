@@ -108,6 +108,23 @@ export async function zipOutputs(outputs, name, signal, progress) {
   );
   return download(data, safeName(name, "zip"), { signal });
 }
+const imageTypes = {
+  png: ["image/png"],
+  jpg: ["image/jpeg"],
+  smallest: ["image/png", "image/jpeg"],
+};
+function canvasBlob(canvas, mime, quality) {
+  return new Promise((resolve, reject) =>
+    canvas.toBlob(
+      (value) =>
+        value
+          ? resolve(value)
+          : reject(new Error("Das Seitenbild konnte nicht erzeugt werden.")),
+      mime,
+      quality,
+    ),
+  );
+}
 export async function renderOutput(
   data,
   {
@@ -117,6 +134,7 @@ export async function renderOutput(
     signal,
     progress,
     maxPixels = 16_000_000,
+    fullResolution = false,
   } = {},
 ) {
   const lib = await pdfJs();
@@ -131,14 +149,14 @@ export async function renderOutput(
       if (signal?.aborted) throw new DOMException("Abgebrochen", "AbortError");
       const page = await pdf.getPage(i),
         size = page.getViewport({ scale: 1 });
-      const budget = Math.min(
-        maxPixels,
-        Math.floor(
-          (navigator.deviceMemory && navigator.deviceMemory <= 4
-            ? 16_000_000
-            : 48_000_000) / pdf.numPages,
-        ),
+      const sharedBudget = Math.floor(
+        (navigator.deviceMemory && navigator.deviceMemory <= 4
+          ? 16_000_000
+          : 48_000_000) / pdf.numPages,
       );
+      const budget = fullResolution
+        ? maxPixels
+        : Math.min(maxPixels, sharedBudget);
       const bounds = fitSize(
         (size.width * dpi) / 72,
         (size.height * dpi) / 72,
@@ -167,17 +185,11 @@ export async function renderOutput(
         } finally {
           signal?.removeEventListener("abort", cancel);
         }
-        const blob = await new Promise((resolve, reject) =>
-          canvas.toBlob(
-            (value) =>
-              value
-                ? resolve(value)
-                : reject(
-                    new Error("Das Seitenbild konnte nicht erzeugt werden."),
-                  ),
-            format === "jpg" ? "image/jpeg" : "image/png",
-            quality,
-          ),
+        const blobs = [];
+        for (const mime of imageTypes[format])
+          blobs.push(await canvasBlob(canvas, mime, quality));
+        const blob = blobs.reduce((smallest, candidate) =>
+          candidate.size < smallest.size ? candidate : smallest,
         );
         outputs.push({
           blob,
@@ -197,6 +209,49 @@ export async function renderOutput(
     await task.destroy();
   }
   return { outputs, reduced };
+}
+export async function rasterizePages(document, pages, sources, assets, job) {
+  const built = await buildPdf(
+    document,
+    pages,
+    sources,
+    assets,
+    { flatten: true },
+    { signal: job.signal, progress: (value) => job.progress(value * 0.2) },
+  );
+  const { outputs } = await renderOutput(built.data, {
+    dpi: 300,
+    quality: 0.92,
+    format: "smallest",
+    fullResolution: true,
+    signal: job.signal,
+    progress: (value) => job.progress(0.2 + value * 0.7),
+  });
+  if (
+    outputs.reduce((total, output) => total + output.blob.size, 0) >
+    limits.pdfBytes
+  )
+    throw new Error(
+      "Die zugeschnittenen Seiten wären als Bilder zusammen größer als 100 MiB. Bitte weniger Seiten auf einmal zuschneiden.",
+    );
+  const images = await Promise.all(
+    outputs.map(async ({ blob, width, height }) => ({
+      bytes: new Uint8Array(await blob.arrayBuffer()),
+      mime: blob.type,
+      width,
+      height,
+    })),
+  );
+  const { data } = await processPdf(
+    "page-images-pdf",
+    { images },
+    {
+      signal: job.signal,
+      progress: (value) => job.progress(0.9 + value * 0.1),
+    },
+  );
+  if (job.signal.aborted) throw new DOMException("Abgebrochen", "AbortError");
+  return data;
 }
 let printCleanup = null;
 export const printing = () => printCleanup !== null;
