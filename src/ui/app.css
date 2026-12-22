@@ -250,8 +250,9 @@ h3 {
   width: var(--pages-size);
 }
 .pages-panel {
-  --sidebar-duration: 280ms;
-  --sidebar-ease: cubic-bezier(0.25, 0.65, 0.3, 1);
+  --sidebar-duration: 500ms;
+  --sidebar-fade-delay: var(--sidebar-duration);
+  --sidebar-ease: cubic-bezier(0.4, 0, 0.2, 1);
   width: var(--pages-size);
   position: absolute;
   top: var(--toolbar-overlap);
@@ -267,10 +268,11 @@ h3 {
   pointer-events: none;
   transition:
     transform var(--sidebar-duration) var(--sidebar-ease),
-    opacity var(--sidebar-duration) var(--sidebar-ease);
+    opacity 0s linear var(--sidebar-fade-delay);
 }
 .sidebar-visible .pages-panel {
-  --sidebar-duration: 320ms;
+  --sidebar-duration: 450ms;
+  --sidebar-fade-delay: 0s;
   opacity: 1;
   transform: translateX(0);
   pointer-events: auto;

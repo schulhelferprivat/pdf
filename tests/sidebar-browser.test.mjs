@@ -94,7 +94,7 @@ test("Browser: Sidebar gleitet am linken Rand ein und bleibt über ihrer ganzen 
   await move(b, 140, 200);
   await settle(b, true);
   assert.deepEqual(await geometry(b), before);
-  await move(b, 500, 500);
+  await move(b, 900, 500);
   await settle(b, false);
   assert.deepEqual(await geometry(b), before);
   assert.equal(await b.evaluate(() => document.elementFromPoint(120, 200)?.closest("#pages-panel") === null), true);
@@ -118,7 +118,7 @@ test("Browser: Der ganze linke PDF-Freiraum öffnet die Sidebar, die Seitenkante
     await move(b, edge - 1, 300);
     await settle(b, true);
     assert.deepEqual(await geometry(b), before);
-    await move(b, edge + 30, 300);
+    await move(b, edge + 150, 300);
     await settle(b, false);
   }
   for (const x of [edge, edge + 1, edge + 100]) {
@@ -134,7 +134,7 @@ test("Browser: Ruhender Cursor folgt der PDF-Kante bei Zoom und Fensteränderung
   await openBlankDocument(b, 3);
   await unpin(b);
   await view(b, "fit-width");
-  const pointerX = await b.evaluate(() => document.querySelector("#pages-panel").offsetWidth + 24);
+  const pointerX = await b.evaluate(() => document.querySelector("#pages-panel").offsetWidth + 140);
   await move(b, pointerX, 300);
   await settle(b, false);
   await view(b, "fit-page");
@@ -169,9 +169,9 @@ test("Browser: Sichtbare Seiten unterschiedlicher Breite begrenzen die Randzone 
   const point = await b.evaluate(() => {
     const [first, second] = document.querySelectorAll(".page-slot");
     const a = first.getBoundingClientRect(), c = second.getBoundingClientRect();
-    return { x: (a.left + c.left) / 2, second: second.offsetTop, firstBottom: a.bottom, viewportBottom: document.querySelector("#page-scroll").getBoundingClientRect().bottom };
+    return { x: a.left - 10, edge: c.left, second: second.offsetTop, firstBottom: a.bottom, viewportBottom: document.querySelector("#page-scroll").getBoundingClientRect().bottom };
   });
-  assert.ok(point.x > 160 && point.firstBottom > point.viewportBottom);
+  assert.ok(point.x > Math.max(160, point.edge) + 120 && point.firstBottom > point.viewportBottom);
   await move(b, point.x, 300);
   await settle(b, true);
   await b.evaluate((top) => { document.querySelector("#page-scroll").scrollTop = top; }, point.second);

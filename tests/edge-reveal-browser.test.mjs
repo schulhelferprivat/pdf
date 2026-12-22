@@ -121,12 +121,46 @@ test("Browser: Die Sidebar fährt bei frühem Verlassen der Randzone vollständi
         visible: workspace.classList.contains("sidebar-visible"),
       };
     }, returnsToSidebar);
-    assert.deepEqual(opening, { continuesOpening: true, fullyOpen: true, openingDuration: 320, visible: true });
+    assert.deepEqual(opening, { continuesOpening: true, fullyOpen: true, openingDuration: 450, visible: true });
     if (returnsToSidebar) {
       await move(b, 701, 250);
     }
     await visible(b, "pages-panel", false);
-    assert.equal(await b.evaluate(() => getComputedStyle(document.querySelector("#pages-panel")).transitionDuration), "0.28s, 0.28s");
+    assert.equal(await b.evaluate(() => getComputedStyle(document.querySelector("#pages-panel")).transitionDuration), "0.5s, 0s");
   }
+  assert.deepEqual(b.errors, []);
+});
+
+test("Browser: Die Sidebar bleibt neben ihrer Kante offen und schließt erst nach deutlicher Entfernung verzögert", { timeout: 30000 }, async (t) => {
+  const b = await setup(t);
+  await move(b, 80, 250);
+  await visible(b, "pages-panel", true);
+  const result = await b.evaluate(async () => {
+    const editor = document.querySelector("#editor");
+    const workspace = document.querySelector("#workspace");
+    const edge = document.querySelector("#pages-panel").offsetWidth;
+    const movePointer = (x) => editor.dispatchEvent(new PointerEvent("pointermove", {
+      bubbles: true, pointerType: "mouse", clientX: x, clientY: 250,
+    }));
+    const pause = (duration) => new Promise((resolve) => setTimeout(resolve, duration));
+    const isOpen = () => workspace.classList.contains("sidebar-visible");
+    movePointer(edge + 100);
+    await pause(700);
+    const nearby = isOpen();
+    movePointer(700);
+    await pause(200);
+    const brieflyAway = isOpen();
+    movePointer(edge + 50);
+    await pause(700);
+    const returned = isOpen();
+    const leftAt = performance.now();
+    while (isOpen() && performance.now() - leftAt < 3000) {
+      movePointer(700);
+      await pause(20);
+    }
+    const delay = performance.now() - leftAt;
+    return { nearby, brieflyAway, returned, closed: !isOpen(), delayed: delay >= 480 };
+  });
+  assert.deepEqual(result, { nearby: true, brieflyAway: true, returned: true, closed: true, delayed: true });
   assert.deepEqual(b.errors, []);
 });

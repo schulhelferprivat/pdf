@@ -5145,6 +5145,7 @@ test(
     await b.command("Input.dispatchMouseEvent", { type: "mouseMoved", x: 600, y: 300 });
     await closeActive();
     await b.wait(() => !document.querySelector("#file-list li"));
+    await b.wait(() => !document.querySelector("#workspace").classList.contains("sidebar-visible"));
     assert.deepEqual(await state(), { hidden: true, expanded: "false" });
     await openBlankDocument(b, 3);
     assert.deepEqual(await state(), { hidden: false, expanded: "true" });

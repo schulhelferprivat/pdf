@@ -1,5 +1,8 @@
 import { readSidebarPinned, writeSidebarPinned } from "./settings.js";
 
+const keepOpenDistance = 120;
+const closeDelay = 500;
+
 export function setupSidebar(shouldReserve) {
   const shell = document.querySelector(".app-shell"),
     workspace = document.getElementById("workspace"),
@@ -18,10 +21,12 @@ export function setupSidebar(shouldReserve) {
     resizing = null,
     dragging = false,
     hoverEntrance = null,
+    hoverOpen = false,
+    closeTimer = 0,
     geometryFrame = 0;
 
-  function nearEdge(bounds) {
-    if (scroller.hidden) return point.x <= bounds.left + 96;
+  function openingEdge(bounds) {
+    if (scroller.hidden) return bounds.left + 96;
     const viewport = scroller.getBoundingClientRect();
     let edge = Infinity;
     for (const slot of flow.children) {
@@ -31,7 +36,35 @@ export function setupSidebar(shouldReserve) {
           rect.right > viewport.left && rect.left < viewport.right)
         edge = Math.min(edge, rect.left);
     }
-    return Number.isFinite(edge) && point.x < edge;
+    return Number.isFinite(edge) ? edge : null;
+  }
+
+  function pointerHoldsSidebar(bounds, wasVisible) {
+    if (!point || point.y < bounds.top || point.y > bounds.bottom ||
+        point.x < bounds.left || point.x > bounds.right) return false;
+    const edge = openingEdge(bounds);
+    if (!wasVisible) return edge !== null && point.x < edge;
+    const panelEdge = bounds.left + panel.offsetWidth;
+    return point.x <= Math.max(panelEdge, edge ?? panelEdge) + keepOpenDistance;
+  }
+
+  function cancelClose() {
+    clearTimeout(closeTimer);
+    closeTimer = 0;
+  }
+
+  function scheduleClose() {
+    if (closeTimer) return;
+    closeTimer = setTimeout(() => {
+      endHover();
+      sync();
+    }, closeDelay);
+  }
+
+  function endHover() {
+    cancelClose();
+    hoverOpen = false;
+    hoverEntrance = null;
   }
 
   function scheduleSync() {
@@ -51,32 +84,28 @@ export function setupSidebar(shouldReserve) {
       hoverEntrance = null;
       sync();
     }
-    transition.finished.then(() => {
-      if (hoverEntrance === transition) setTimeout(releaseEntrance, 120);
-    }, releaseEntrance);
+    transition.finished.then(releaseEntrance, releaseEntrance);
   }
 
   function sync() {
     const bounds = shell.getBoundingClientRect(),
-      rect = panel.getBoundingClientRect(),
       wasVisible = workspace.classList.contains("sidebar-visible"),
-      inside = point && point.y >= bounds.top && point.y <= bounds.bottom &&
-        point.x >= bounds.left && point.x <= bounds.right &&
-        (nearEdge(bounds) ||
-          (wasVisible && point.y >= rect.top &&
-            point.y <= rect.bottom && point.x <= bounds.left + panel.offsetWidth)),
       reserved = pinned && shouldReserve(),
-      hovered = !noHover.matches && inside,
+      hovered = !noHover.matches && pointerHoldsSidebar(bounds, wasVisible),
       heldOpen = reserved || touchOpen ||
         (keyboard && panel.contains(document.activeElement)) ||
         (context && menu.matches(":popover-open")) || resizing !== null || dragging,
-      visible = heldOpen || hovered || hoverEntrance !== null;
+      wanted = heldOpen || hovered || hoverEntrance !== null;
+    if (hovered) hoverOpen = true;
+    if (wanted) cancelClose();
+    else if (wasVisible && hoverOpen) scheduleClose();
+    const visible = wanted || closeTimer !== 0;
     workspace.classList.toggle("sidebar-reserved", reserved);
-    workspace.classList.toggle("sidebar-visible", !!visible);
+    workspace.classList.toggle("sidebar-visible", visible);
     if (!wasVisible && hovered && !heldOpen && !reducedMotion.matches) holdHoverEntrance();
     panel.dataset.pinned = String(pinned);
-    grip.hidden = !noHover.matches || !!visible;
-    grip.setAttribute("aria-expanded", String(!!visible));
+    grip.hidden = !noHover.matches || visible;
+    grip.setAttribute("aria-expanded", String(visible));
   }
 
   function move(event, frame = null) {
@@ -88,7 +117,10 @@ export function setupSidebar(shouldReserve) {
 
   function pointerDown(event) {
     keyboard = false;
-    if (!panel.contains(event.target)) touchOpen = false;
+    if (!panel.contains(event.target)) {
+      touchOpen = false;
+      if (event.pointerType === "touch") endHover();
+    }
     if (event.target.closest?.("#pages-resizer")) resizing = event.pointerId;
     sync();
   }
@@ -150,12 +182,12 @@ export function setupSidebar(shouldReserve) {
     resizing = null;
     dragging = false;
     touchOpen = false;
-    hoverEntrance = null;
+    endHover();
     sync();
   });
   noHover.addEventListener("change", () => {
     touchOpen = false;
-    hoverEntrance = null;
+    endHover();
     sync();
   });
   reducedMotion.addEventListener("change", () => {
